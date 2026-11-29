@@ -20,11 +20,52 @@ const MOUSE_DRAG_AUTOSCROLL_MARGIN = 40;
 const CURSOR_BLINK_RESUME_DELAY = 300;
 const CURSOR_BLINK_PERIOD = 800;
 
+// DOCUMENT SPACE vs. RENDER SPACE vs. CLIENT SPACE
+//
+// DOCUMENT SPACE is the editor's absolute vertical pixel grid: row tops as
+// computed by `lineTopIndex`, `scrollTop`, and the public pixel-position APIs.
+// It has no upper bound.
+//
+// Chromium can't faithfully render arbitrarily large coordinates. Content
+// positioned more than 2^24px from its containing element's origin stops
+// painting (cause unconfirmed; possibly float32 precision), and element sizes
+// max out at around 2^25px (the range of Blink's `LayoutUnit`).
+//
+// So nothing we write to the DOM uses document space directly. Instead we
+// pick a render origin: the largest multiple of `RENDER_ORIGIN_CHUNK_SIZE`
+// that does not exceed `scrollTop`.
+//
+// RENDER SPACE is document space minus that origin. Every vertical position
+// and size we write to the DOM is in render space, so those values stay below
+// `2 * RENDER_ORIGIN_CHUNK_SIZE`.
+//
+// Converting between DOM rects (client space) and document space must use
+// `renderedOrigin` (the origin the DOM was last rendered with) because
+// scrolling can change `scrollTop` before the next render.
+//
+// CLIENT SPACE is the browser's viewport coordinate system — what
+// `clientY`, `getBoundingClientRect()`, and `caretRangeFromPoint()` use. A
+// rendered element's client position reflects the render-space value we
+// wrote, plus the transforms and layout of its ancestors.
+//
+
 function scaleMouseDragAutoscrollDelta(delta) {
   return Math.pow(delta / 3, 3) / 280;
 }
 
 module.exports = class TextEditorComponent {
+  // Vertical positions written to the DOM are measured from a moving origin
+  // rather than from the top of the document. This keeps them far below
+  // 2^24px, past which Chromium stops painting content. (See #1677.)
+  //
+  // This must be a power of two because it guarantees `round(x) - origin ===
+  // round(x - origin)` at any common device pixel ratio. Hence the
+  // physical-pixel rounding helpers can be applied before or after the
+  // subtraction with the same result.
+  //
+  // A static property rather than a constant so that specs can lower it.
+  static RENDER_ORIGIN_CHUNK_SIZE = 2 ** 20;
+
   static setScheduler(scheduler) {
     etch.setScheduler(scheduler);
   }
@@ -134,6 +175,7 @@ module.exports = class TextEditorComponent {
     this.pendingAutoscroll = null;
     this.scrollTopPending = false;
     this.scrollLeftPending = false;
+    this.renderedOrigin = 0;
     this.scrollTop = 0;
     this.scrollLeft = 0;
     this.previousScrollWidth = 0;
@@ -552,8 +594,8 @@ module.exports = class TextEditorComponent {
         rootComponent: this,
         hasInitialMeasurements: this.hasInitialMeasurements,
         measuredContent: this.measuredContent,
-        scrollTop: this.getScrollTop(),
-        scrollHeight: this.getScrollHeight(),
+        scrollTop: this.getRenderScrollTop(),
+        scrollHeight: this.getRenderHeight(),
         lineNumberGutterWidth: this.getLineNumberGutterWidth(),
         lineHeight: this.getLineHeight(),
         renderedStartRow: this.getRenderedStartRow(),
@@ -603,12 +645,13 @@ module.exports = class TextEditorComponent {
       backgroundColor: 'inherit'
     };
     if (this.hasInitialMeasurements) {
+      this.renderedOrigin = this.getRenderOrigin();
       style.width = ceilToPhysicalPixelBoundary(this.getScrollWidth()) + 'px';
-      style.height = ceilToPhysicalPixelBoundary(this.getScrollHeight()) + 'px';
+      style.height = ceilToPhysicalPixelBoundary(this.getRenderHeight()) + 'px';
       style.willChange = 'transform';
       style.transform = `translate(${-roundToPhysicalPixelBoundary(
         this.getScrollLeft()
-      )}px, ${-roundToPhysicalPixelBoundary(this.getScrollTop())}px)`;
+      )}px, ${-roundToPhysicalPixelBoundary(this.getRenderScrollTop())}px)`;
     }
 
     return $.div(
@@ -628,7 +671,7 @@ module.exports = class TextEditorComponent {
       hasInitialMeasurements: this.hasInitialMeasurements,
       highlightDecorations: this.decorationsToRender.highlights.slice(),
       width: this.getScrollWidth(),
-      height: this.getScrollHeight(),
+      height: this.getRenderHeight(),
       lineHeight: this.getLineHeight()
     });
   }
@@ -664,7 +707,7 @@ module.exports = class TextEditorComponent {
             measuredContent: this.measuredContent,
             height: tileHeight,
             width: tileWidth,
-            top: this.pixelPositionBeforeBlocksForRow(tileStartRow),
+            top: this.renderTopBeforeBlocksForRow(tileStartRow),
             lineHeight: this.getLineHeight(),
             renderedStartRow: startRow,
             tileStartRow,
@@ -706,7 +749,7 @@ module.exports = class TextEditorComponent {
       });
 
       style.width = this.getScrollWidth() + 'px';
-      style.height = this.getScrollHeight() + 'px';
+      style.height = this.getRenderHeight() + 'px';
     }
 
     children.push(this.renderPlaceholderText());
@@ -734,7 +777,7 @@ module.exports = class TextEditorComponent {
       didCompositionEnd: this.didCompositionEnd,
       measuredContent: this.measuredContent,
       lineHeight: this.getLineHeight(),
-      scrollHeight: this.getScrollHeight(),
+      scrollHeight: this.getRenderHeight(),
       scrollWidth: this.getScrollWidth(),
       decorationsToRender: this.decorationsToRender,
       cursorsBlinkedOff: this.cursorsBlinkedOff,
@@ -1300,9 +1343,9 @@ module.exports = class TextEditorComponent {
         decorations
       );
     }
-    const top = this.pixelPositionAfterBlocksForRow(screenRange.start.row);
+    const top = this.renderTopAfterBlocksForRow(screenRange.start.row);
     const height =
-      this.pixelPositionBeforeBlocksForRow(screenRange.end.row + 1) - top;
+      this.renderTopBeforeBlocksForRow(screenRange.end.row + 1) - top;
 
     decorations.push({
       className:
@@ -1535,7 +1578,7 @@ module.exports = class TextEditorComponent {
         );
       }
 
-      highlight.startPixelTop = this.pixelPositionAfterBlocksForRow(start.row);
+      highlight.startPixelTop = this.renderTopAfterBlocksForRow(start.row);
       // We use these `ClientRect`s for their X-axis coordinates;
       // `startPixelTop` above tells us where to start the highlight on the
       // Y-axis.
@@ -1543,7 +1586,7 @@ module.exports = class TextEditorComponent {
         r => rectRelativeToOrigin(r, originRect)
       );
       highlight.endPixelTop =
-        this.pixelPositionAfterBlocksForRow(end.row) + this.getLineHeight();
+        this.renderTopAfterBlocksForRow(end.row) + this.getLineHeight();
       highlight.endRects = endClientRects ?
         [...endClientRects].map(
           r => rectRelativeToOrigin(r, originRect)
@@ -1560,7 +1603,7 @@ module.exports = class TextEditorComponent {
       const { screenPosition, className, style } = cursor;
       const { row, column } = screenPosition;
 
-      const pixelTop = this.pixelPositionAfterBlocksForRow(row);
+      const pixelTop = this.renderTopAfterBlocksForRow(row);
       const pixelLeft = this.pixelLeftForRowAndColumn(row, column);
       let pixelWidth;
       if (cursor.columnWidth === 0) {
@@ -1588,9 +1631,11 @@ module.exports = class TextEditorComponent {
 
     const { element, screenPosition, avoidOverflow } = decoration;
     const { row, column } = screenPosition;
+    // Use render space here because we're combining a value with a `DOMRect`.
+    // The rest of the function operates in client space.
     let wrapperTop =
       contentClientRect.top +
-      this.pixelPositionAfterBlocksForRow(row) +
+      (this.pixelPositionAfterBlocksForRow(row) - this.renderedOrigin) +
       this.getLineHeight();
     let wrapperLeft =
       contentClientRect.left + this.pixelLeftForRowAndColumn(row, column);
@@ -1828,12 +1873,12 @@ module.exports = class TextEditorComponent {
     let scrollLeftChanged = false;
     if (!this.scrollTopPending) {
       scrollTopChanged = this.setScrollTop(
-        this.refs.verticalScrollbar?.element.scrollTop ?? 0
+        this.refs.verticalScrollbar?.getScrollPosition() ?? 0
       );
     }
     if (!this.scrollLeftPending) {
       scrollLeftChanged = this.setScrollLeft(
-        this.refs.horizontalScrollbar?.element.scrollLeft ?? 0
+        this.refs.horizontalScrollbar?.getScrollPosition() ?? 0
       );
     }
     if (scrollTopChanged || scrollLeftChanged) this.updateSync();
@@ -2304,7 +2349,7 @@ module.exports = class TextEditorComponent {
     );
     const linesRect = this.refs.lineTiles.getBoundingClientRect();
     return {
-      top: clientY - linesRect.top,
+      top: clientY - linesRect.top + this.renderedOrigin,
       left: clientX - linesRect.left
     };
   }
@@ -2771,6 +2816,18 @@ module.exports = class TextEditorComponent {
     return nextRowTop - currentRowBottom;
   }
 
+  // Like `pixelPositionBeforeBlocksForRow`, but in render space. Use this
+  // instead for anything written to the DOM.
+  renderTopBeforeBlocksForRow(row) {
+    return this.pixelPositionBeforeBlocksForRow(row) - this.getRenderOrigin();
+  }
+
+  // Like `pixelPositionAfterBlocksForRow`, but in render space. Use this
+  // instead for anything written to the DOM.
+  renderTopAfterBlocksForRow(row) {
+    return this.pixelPositionAfterBlocksForRow(row) - this.getRenderOrigin();
+  }
+
   pixelPositionBeforeBlocksForRow(row) {
     return this.lineTopIndex.pixelPositionBeforeBlocksForRow(row);
   }
@@ -2812,7 +2869,9 @@ module.exports = class TextEditorComponent {
 
     let linesClientRect = this.refs.lineTiles.getBoundingClientRect();
     let targetClientLeft = linesClientRect.left + Math.max(0, left);
-    let targetClientTop = linesClientRect.top + Math.max(0, top);
+    // Waiting until now to reference `renderedOrigin` ensures we don't cache
+    // a possibly stale value (since we may have done `updateSync` above).
+    let targetClientTop = linesClientRect.top + Math.max(0, top) - this.renderedOrigin;
 
     // STRATEGY 1:
     //
@@ -2851,7 +2910,7 @@ module.exports = class TextEditorComponent {
       }
     }
 
-    // SECOND STRATEGY:
+    // STRATEGY 2:
     //
     // We need this if the point on screen isn't visible. This can happen if a
     // package calls `screenPositionForPixelPosition` programmatically for a
@@ -2898,184 +2957,35 @@ module.exports = class TextEditorComponent {
       }
 
       let containingTextNodeIndex = textNodes.indexOf(containingTextNode);
-      let characterIndex = 0;
+      let textNodeStartColumn = 0;
+      for (let i = 0; i < containingTextNodeIndex; i++) {
+        textNodeStartColumn += textNodes[i].length;
+      }
 
-      // The space we will search will be either a full text node or some
-      // subset of it. We will ensure that this range of the text node has
-      // exactly one text direction.
-      let containingTextNodeBounds;
-      let containingText;
-
+      let characterIndex;
       if (clientRectsForTextNode(containingTextNode).length === 1) {
-        // The whole text node is a single-directional fragment. Great!
-        containingText = containingTextNode.textContent;
-        containingTextNodeBounds = [0, containingText.length - 1];
-      } else {
-        // There are multiple `DOMRect`s used to draw this text range. Since
-        // this is a single screen line, it won't be because of text wrapping;
-        // hence it's almost certainly because we're drawing text in two
-        // different directions.
-        //
-        // Let's divide this text node up along the likely boundaries of RTL
-        // text divisions.
-        let { textContent } = containingTextNode;
-
-        // Detect unbroken strings of RTL text. These will help us divide the
-        // string into fragments, each of which will be considered
-        // individually. We use a pattern designed to detect Arabic, Hebrew,
-        // and Persian characters in their standard unicode ranges.
-
-        // This pattern describes any number of RTL characters separated only
-        // by strings.
-        let textMatches = Array.from(
-          textContent.matchAll(
-            /[\u0591-\u07FF\uFB1D-\uFDFD\uFE70-\uFEFC]+(?:\s+[\u0591-\u07FF\uFB1D-\uFDFD\uFE70-\uFEFC]+)*/g
-          )
-        );
-
-        // These matches identify the RTL sections. Using them, we'll divide
-        // the entire line up into fragments, each of which is unidrectional.
-        let fragments = [];
-        let lastMatchIndex = textMatches.length - 1;
-
-        for (let [i, match] of Array.from(textMatches).entries()) {
-          let { index } = match;
-          let matchLength = match[0].length;
-          if (fragments.length === 0 && index > 0) {
-            // The first match doesn't start the line, so add a fragment to
-            // represent everything until the first match.
-            fragments.push([0, index]);
-          }
-          let [_, lastFragmentEnd] = fragments[fragments.length - 1];
-          if (lastFragmentEnd < index) {
-            // A gap exists between the last fragment we added and this match,
-            // so add another fragment to represent the gap.
-            fragments.push([lastFragmentEnd, index]);
-          }
-          // Add a fragment for this match.
-          fragments.push([index, index + matchLength]);
-
-          if (i === lastMatchIndex && (index + matchLength) < (textContent.length - 1)) {
-            // This is the last match, but there's text on the line after this
-            // match, so we'll add one final fragment to represent that text.
-            fragments.push([index + matchLength, textContent.length - 1]);
-          }
-        }
-
-        for (let [index, endIndex] of fragments) {
-          let fragmentText = textContent.substring(index, endIndex);
-          let rects = Array.from(
-            clientRectsForRange(containingTextNode, index, endIndex)
-          );
-          if (rects.some(
-            r => targetClientLeft >= r.left && targetClientLeft <= r.right
-          )) {
-            containingTextNodeBounds = [index, endIndex];
-            containingText = fragmentText;
-            break;
-          }
-        }
-
-        let clientRects = clientRectsForTextNode(
+        // The whole text node is drawn as one unidirectional run. Great!
+        const { textContent } = containingTextNode;
+        characterIndex = characterIndexInUnidirectionalRun(
           containingTextNode,
-          containingTextNodeBounds[0],
-          containingTextNodeBounds[1]
+          0,
+          textContent.length,
+          targetClientLeft,
+          hasRtlText(textContent)
         );
-        if (clientRects.length > 1) {
-          // We've still got a bidirectional fragment somehow. Split the whole
-          // thing into individual words. This is a more aggressive way to
-          // ensure unidirectionality within a text.
-          let words = containingText.split(/\b/);
-          let index = containingTextNodeBounds[0];
-          let found = false;
-          let targetClientRects;
-          for (let word of words) {
-            let boundaries = [index, index + word.length];
-            let clientRects = clientRectsForTextNode(
-              containingTextNode,
-              boundaries[0],
-              boundaries[1]
-            );
-            if (clientRects.some(
-              r => targetClientLeft >= r.left && targetClientLeft <= r.right
-            )) {
-              found = true;
-              targetClientRects = clientRects;
-              containingTextNodeBounds = boundaries;
-              containingText = containingText.substring(...boundaries);
-              break;
-            }
-          }
-          // At this point, if we can't find one — or if we can't isolate it to
-          // a single contiguous `DOMRect` — then we should give up.
-          if (!found | targetClientRects.length > 1) {
-            console.error(`Error: could not find a valid cursor position for coordinates: (${left}, ${top}) within the editor.`);
-            // Declare defeat and fall back to the 0th column.
-            return Point(row, 0);
-          }
-        }
+      } else {
+        // There are multiple `DOMRect`s used to draw this text node. Since
+        // this is a single screen line, it won't be because of text wrapping;
+        // hence it's almost certainly because the node contains text in more
+        // than one direction.
+        characterIndex = characterIndexInBidirectionalTextNode(
+          containingTextNode,
+          screenLine.lineText,
+          targetClientLeft
+        );
       }
 
-      if (!containingTextNodeBounds) {
-        console.error(`Error: could not find a valid cursor position for coordinates: (${left}, ${top}) within the editor.`);
-        // Declare defeat and fall back to the 0th column.
-        return Point(row, 0);
-      }
-
-      let mode = hasRtlText(containingText) ? 'rtl' : 'ltr';
-
-      characterIndex = -1;
-      {
-        let low = containingTextNodeBounds[0];
-        let high = containingTextNodeBounds[1];
-        while (low <= high) {
-          let charIndex = low + ((high - low) >> 1);
-          const nextCharIndex = isPairedCharacter(
-            containingTextNode.textContent,
-            charIndex
-          ) ? charIndex + 2 : charIndex + 1;
-
-          const rangeRect = clientRectForRange(
-            containingTextNode,
-            charIndex,
-            nextCharIndex
-          );
-
-          if (
-            (mode === 'ltr' && targetClientLeft < rangeRect.left) ||
-            (mode === 'rtl' && targetClientLeft > rangeRect.right)
-          ) {
-            high = charIndex - 1;
-            characterIndex = Math.max(0, charIndex - 1);
-          } else if (
-            (mode === 'ltr' && targetClientLeft > rangeRect.right) ||
-            (mode === 'rtl' && targetClientLeft < rangeRect.left)
-          ) {
-            low = nextCharIndex;
-            characterIndex = Math.min(
-              containingTextNode.textContent.length,
-              nextCharIndex
-            );
-          } else {
-            let mid = (rangeRect.left + rangeRect.right) / 2;
-            if (
-              (mode === 'ltr' && targetClientLeft <= mid) ||
-              (mode === 'rtl' && targetClientLeft >= mid)
-            ) {
-              characterIndex = charIndex;
-            } else {
-              characterIndex = nextCharIndex;
-            }
-            break;
-          }
-        }
-        let textNodeStartColumn = 0;
-        for (let i = 0; i < containingTextNodeIndex; i++) {
-          textNodeStartColumn += textNodes[i].length;
-        }
-        const column = textNodeStartColumn + characterIndex;
-        return Point(row, column);
-      }
+      return Point(row, textNodeStartColumn + characterIndex);
     }
   }
 
@@ -3461,6 +3371,35 @@ module.exports = class TextEditorComponent {
     return this.scrollTop;
   }
 
+  // The absolute vertical position that corresponds to `0` in render space.
+  // Always `0` until the editor is scrolled down more than
+  // `RENDER_ORIGIN_CHUNK_SIZE` pixels (implying the user is editing a buffer
+  // at least that tall).
+  getRenderOrigin() {
+    const chunkSize = TextEditorComponent.RENDER_ORIGIN_CHUNK_SIZE;
+    return Math.floor(this.getScrollTop() / chunkSize) * chunkSize;
+  }
+
+  // Like `getScrollTop`, but relative to the render origin. Use this instead
+  // of `getScrollTop` for anything written to the DOM.
+  getRenderScrollTop() {
+    return this.getScrollTop() - this.getRenderOrigin();
+  }
+
+  // The height of the elements that hold rendered content, in render space.
+  // These need only extend far enough below the render origin to cover the
+  // viewport and overscan. Capping them keeps us under Blink's 2^25px limit
+  // for layout sizes.
+  getRenderHeight() {
+    // Auto-height editors never scroll internally, so their origin is always
+    // 0 and their "viewport" is their entire content; capping would clip it.
+    if (this.props.model.getAutoHeight()) return this.getScrollHeight();
+    return Math.min(
+      this.getScrollHeight() - this.getRenderOrigin(),
+      2 * TextEditorComponent.RENDER_ORIGIN_CHUNK_SIZE
+    );
+  }
+
   setScrollTop(scrollTop) {
     if (Number.isNaN(scrollTop) || scrollTop == null) return false;
 
@@ -3671,6 +3610,8 @@ module.exports = class TextEditorComponent {
 };
 
 class DummyScrollbarComponent {
+  static MAX_CONTENT_SIZE = 2 ** 24;
+
   constructor(props) {
     this.props = props;
     etch.initialize(this);
@@ -3688,11 +3629,47 @@ class DummyScrollbarComponent {
   }
 
   flushScrollPosition() {
+    const scale = this.getScale();
     if (this.props.orientation === 'horizontal') {
-      this.element.scrollLeft = this.props.scrollLeft;
+      this.element.scrollLeft = (this.props.scrollLeft ?? 0) / scale;
+      this.lastFlushedPosition = this.element.scrollLeft;
     } else {
-      this.element.scrollTop = this.props.scrollTop;
+      this.element.scrollTop = (this.props.scrollTop ?? 0) / scale;
+      this.lastFlushedPosition = this.element.scrollTop;
     }
+  }
+
+  // Editor pixels per native scrollbar pixel. Exactly 1 unless the content is
+  // larger than `DummyScrollbarComponent.MAX_CONTENT_SIZE`.
+  getScale() {
+    const horizontal = this.props.orientation === 'horizontal';
+    const contentSize =
+      (horizontal ? this.props.scrollWidth : this.props.scrollHeight) || 0;
+    if (contentSize <= DummyScrollbarComponent.MAX_CONTENT_SIZE) return 1;
+    const clientSize = horizontal
+      ? this.element.clientWidth
+      : this.element.clientHeight;
+    // Map scroll *ranges*, not content sizes, so that the end of the native
+    // range lands exactly on the end of the editor's range.
+    return (
+      (contentSize - clientSize) /
+      (DummyScrollbarComponent.MAX_CONTENT_SIZE - clientSize)
+    );
+  }
+
+  // The scroll position in editor (document-space) pixels.
+  getScrollPosition() {
+    const horizontal = this.props.orientation === 'horizontal';
+    const nativePosition = horizontal
+      ? this.element.scrollLeft
+      : this.element.scrollTop;
+    // If the native position hasn't moved since we last set it, this scroll
+    // event is the echo of our own `flushScrollPosition`. Return the exact
+    // position we were given rather than one quantized by the scale.
+    if (nativePosition === this.lastFlushedPosition) {
+      return (horizontal ? this.props.scrollLeft : this.props.scrollTop) ?? 0;
+    }
+    return nativePosition * this.getScale();
   }
 
   render() {
@@ -3726,7 +3703,7 @@ class DummyScrollbarComponent {
       outerStyle.overflowX = forceScrollbarVisible ? 'scroll' : 'auto';
       outerStyle.cursor = 'default';
       innerStyle.height = '15px';
-      innerStyle.width = (scrollWidth || 0) + 'px';
+      innerStyle.width = Math.min(scrollWidth || 0, DummyScrollbarComponent.MAX_CONTENT_SIZE) + 'px';
     } else {
       let bottom = horizontalScrollbarHeight || 0;
       outerStyle.right = 0;
@@ -3737,7 +3714,7 @@ class DummyScrollbarComponent {
       outerStyle.overflowY = forceScrollbarVisible ? 'scroll' : 'auto';
       outerStyle.cursor = 'default';
       innerStyle.width = '15px';
-      innerStyle.height = (scrollHeight || 0) + 'px';
+      innerStyle.height = Math.min(scrollHeight || 0, DummyScrollbarComponent.MAX_CONTENT_SIZE) + 'px';
     }
 
     return $.div(
@@ -3908,6 +3885,7 @@ class GutterContainerComponent {
         keys: keys,
         bufferRows: bufferRows,
         screenRows: screenRows,
+        renderOrigin: rootComponent.getRenderOrigin(),
         softWrappedFlags: softWrappedFlags,
         foldableFlags: foldableFlags,
         decorations: decorationsToRender.lineNumbers.get(gutter.name) || [],
@@ -4034,6 +4012,8 @@ class LineNumberGutterComponent {
           });
         }
 
+        // No need for these to be in render space, since we compute them just
+        // to determine the tile height.
         const tileTop = rootComponent.pixelPositionBeforeBlocksForRow(
           tileStartRow
         );
@@ -4052,7 +4032,7 @@ class LineNumberGutterComponent {
               top: 0,
               height: tileHeight + 'px',
               width: tileWidth,
-              transform: `translateY(${tileTop}px)`
+              transform: `translateY(${tileTop - this.props.renderOrigin}px)`
             }
           },
           ...tileChildren
@@ -4104,6 +4084,7 @@ class LineNumberGutterComponent {
     if (oldProps.maxDigits !== newProps.maxDigits) return true;
     if (oldProps.labelFn !== newProps.labelFn) return true;
     if (oldProps.className !== newProps.className) return true;
+    if (oldProps.renderOrigin !== newProps.renderOrigin) return true;
     if (newProps.didMeasureVisibleBlockDecoration) return true;
     if (!arraysEqual(oldProps.keys, newProps.keys)) return true;
     if (!arraysEqual(oldProps.bufferRows, newProps.bufferRows)) return true;
@@ -4892,7 +4873,11 @@ class LineComponent {
       )
     ) {
       this.props.textDecorations = newProps.textDecorations;
-      this.element.firstChild.remove();
+      // Remove all children, not just the root span: `appendContents` can
+      // also append nodes directly to the line element (the placeholder on
+      // empty lines, the zero-width node after fold markers). Leaving them
+      // behind shifts later content and breaks measurements.
+      this.element.replaceChildren();
       this.appendContents();
     }
   }
@@ -5372,18 +5357,149 @@ class OverlayComponent {
 }
 
 let rangeForMeasurement;
+
+// Explicit bidi embeddings, overrides, and isolates (LRE, RLE, PDF, LRO, RLO,
+// LRI, RLI, FSI, PDI). These can force even strongly-LTR characters to be
+// drawn right-to-left.
+const RE_BIDI_EMBEDDING_OR_OVERRIDE = /[\u202A-\u202E\u2066-\u2069]/;
+
+// A run of printable ASCII that starts and ends with an ASCII letter.
+//
+// Per the Unicode Bidirectional Algorithm, such a run is guaranteed to be
+// drawn left-to-right as one contiguous block, provided that the line has an
+// LTR base direction and contains no explicit embeddings or overrides:
+//
+// * ASCII letters are strongly LTR.
+// * Neutrals (spaces, punctuation, brackets) between two strongly-LTR
+//   characters resolve to LTR (rules N0/N1).
+// * European digits preceded by a strongly-LTR character resolve to LTR
+//   (rule W7).
+const RE_SAFE_LTR_RUN = /[A-Za-z](?:[\x20-\x7E]*[A-Za-z])?/g;
+
+// Divides a text node's contents into segments, each of which is either a
+// run of text known to be drawn LTR (`safe: true`) or a single character
+// whose direction we can't infer from its code point alone (`safe: false`).
+function bidiSegmentsForText(text, lineText) {
+  const segments = [];
+  const pushUnsafeCharacters = (start, end) => {
+    let i = start;
+    while (i < end) {
+      const next = isPairedCharacter(text, i) ? i + 2 : i + 1;
+      segments.push({ start: i, end: Math.min(next, end), safe: false });
+      i = next;
+    }
+  };
+
+  if (RE_BIDI_EMBEDDING_OR_OVERRIDE.test(lineText)) {
+    // All bets are off; consider every character individually.
+    pushUnsafeCharacters(0, text.length);
+    return segments;
+  }
+
+  let lastEnd = 0;
+  for (const match of text.matchAll(RE_SAFE_LTR_RUN)) {
+    pushUnsafeCharacters(lastEnd, match.index);
+    lastEnd = match.index + match[0].length;
+    segments.push({ start: match.index, end: lastEnd, safe: true });
+  }
+  pushUnsafeCharacters(lastEnd, text.length);
+  return segments;
+}
+
+// Given a client X coordinate, returns the index within `textNode` (between
+// `start` and `end`, inclusive) of the character boundary closest to it. The
+// range `[start, end)` must be drawn in a single direction.
+function characterIndexInUnidirectionalRun(textNode, start, end, targetClientLeft, isRtl) {
+  const text = textNode.textContent;
+  let characterIndex = start;
+  let low = start;
+  let high = end - 1;
+  while (low <= high) {
+    const charIndex = low + ((high - low) >> 1);
+    const nextCharIndex = isPairedCharacter(text, charIndex)
+      ? charIndex + 2
+      : charIndex + 1;
+    const rect = clientRectForRange(textNode, charIndex, nextCharIndex);
+
+    const isBefore = isRtl
+      ? targetClientLeft > rect.right
+      : targetClientLeft < rect.left;
+    const isAfter = isRtl
+      ? targetClientLeft < rect.left
+      : targetClientLeft > rect.right;
+
+    if (isBefore) {
+      high = charIndex - 1;
+      characterIndex = Math.max(start, charIndex - 1);
+    } else if (isAfter) {
+      low = nextCharIndex;
+      characterIndex = Math.min(end, nextCharIndex);
+    } else {
+      const mid = (rect.left + rect.right) / 2;
+      const inFirstHalf = isRtl
+        ? targetClientLeft >= mid
+        : targetClientLeft <= mid;
+      characterIndex = inFirstHalf ? charIndex : nextCharIndex;
+      break;
+    }
+  }
+  return Math.min(end, Math.max(start, characterIndex));
+}
+
+// Returns the index of the character boundary within `textNode` whose caret
+// position is closest to the given client X coordinate, for a text node that
+// contains text drawn in more than one direction.
+//
+// At the edge of a run of RTL text, the character boundary that is visually
+// nearest isn't necessarily one of the logical boundaries of the character
+// under the pointer, so we compare caret positions directly. These are the
+// same collapsed-range measurements used to position the cursor, so the
+// result agrees with where the cursor is drawn.
+//
+// To keep this cheap, a run of text that is known to be drawn LTR
+// contributes only its ends plus the result of a binary search; only the
+// characters whose direction is uncertain are measured individually.
+function characterIndexInBidirectionalTextNode(textNode, lineText, targetClientLeft) {
+  const segments = bidiSegmentsForText(textNode.textContent, lineText);
+  const candidates = new Set();
+  for (const segment of segments) {
+    candidates.add(segment.start);
+    candidates.add(segment.end);
+    if (!segment.safe) continue;
+    const rect = clientRectForRange(textNode, segment.start, segment.end);
+    if (targetClientLeft >= rect.left && targetClientLeft <= rect.right) {
+      candidates.add(
+        characterIndexInUnidirectionalRun(
+          textNode,
+          segment.start,
+          segment.end,
+          targetClientLeft,
+          false
+        )
+      );
+    }
+  }
+
+  let best = 0;
+  let bestDistance = Infinity;
+  for (const offset of candidates) {
+    const caretRect = clientRectForRange(textNode, offset, offset);
+    // A collapsed range with no height wasn't laid out; ignore it.
+    if (caretRect.height === 0) continue;
+    const distance = Math.abs(caretRect.left - targetClientLeft);
+    if (distance < bestDistance) {
+      best = offset;
+      bestDistance = distance;
+    }
+  }
+  return best;
+}
+
 function clientRectForRange(textNode, startIndex, endIndex) {
   rangeForMeasurement ??= document.createRange();
   rangeForMeasurement.setStart(textNode, startIndex);
   rangeForMeasurement.setEnd(textNode, endIndex);
   return rangeForMeasurement.getBoundingClientRect();
-}
-
-function clientRectsForRange(textNode, startIndex, endIndex) {
-  rangeForMeasurement ??= document.createRange();
-  rangeForMeasurement.setStart(textNode, startIndex);
-  rangeForMeasurement.setEnd(textNode, endIndex);
-  return rangeForMeasurement.getClientRects();
 }
 
 function clientRectsForTextNode(textNode, startIndex = null, endIndex = null) {
