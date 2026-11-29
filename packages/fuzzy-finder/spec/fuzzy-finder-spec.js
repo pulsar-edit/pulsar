@@ -852,6 +852,25 @@ describe('FuzzyFinder', () => {
             expect(projectView.paths).toBe(null)
             expect(projectView.reloadPaths).toBe(true)
           })
+
+          for (const configKey of ['fuzzy-finder.ignoredNames', 'core.ignoredNames']) {
+            it(`re-indexes when ${configKey} changes before the project view is created`, async () => {
+              const isSampleJs = p => path.basename(p) === 'sample.js'
+              const stalePaths = fuzzyFinder.projectPaths
+              expect(stalePaths.some(isSampleJs)).toBe(true)
+
+              atom.config.set(configKey, ['sample.js'])
+
+              // The restarted task replaces `projectPaths` with a new array once
+              // it finishes.
+              await conditionPromise(() => fuzzyFinder.projectPaths !== stalePaths)
+              const freshPaths = fuzzyFinder.projectPaths
+              expect(freshPaths.some(isSampleJs)).toBe(false)
+
+              projectView = fuzzyFinder.createProjectView()
+              expect(projectView.paths).toBe(freshPaths)
+            })
+          }
         })
       })
 

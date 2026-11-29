@@ -22,7 +22,19 @@ module.exports = {
       }
     }))
 
-    process.nextTick(() => this.startLoadPathsTask())
+    const restartLoadPathsTask = () => {
+      // Path loading happens before the project view is created. If an
+      // `ignoredNames` setting gets changed after initialization but before
+      // an instance of `ProjectView` is present, then we need to rescan to
+      // avoid handing it stale `ignoredNames` data.
+      //
+      // If it's present, then it will have attached its own subscriptions to
+      // the `ignoredNames` config keys, and this work will be redundant.
+      if (this.projectView) return;
+      this.startLoadPathsTask()
+    };
+
+    process.nextTick(restartLoadPathsTask);
 
     for (let editor of atom.workspace.getTextEditors()) {
       editor.lastOpened = state[editor.getPath()]
@@ -33,6 +45,13 @@ module.exports = {
         if (item != null) item.lastOpened = Date.now()
       }))
     }))
+
+    this.disposables.add(
+      // Recrawl all the project paths whenever the set of ignored names
+      // changes.
+      atom.config.onDidChange('core.ignoredNames', restartLoadPathsTask),
+      atom.config.onDidChange('fuzzy-finder.ignoredNames', restartLoadPathsTask)
+    )
   },
 
   deactivate () {
