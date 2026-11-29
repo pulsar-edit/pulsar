@@ -30,11 +30,11 @@ module.exports = {
       //
       // If it's present, then it will have attached its own subscriptions to
       // the `ignoredNames` config keys, and this work will be redundant.
-      if (this.projectView) return;
+      if (this.projectView) return
       this.startLoadPathsTask()
-    };
+    }
 
-    process.nextTick(restartLoadPathsTask);
+    process.nextTick(restartLoadPathsTask)
 
     for (let editor of atom.workspace.getTextEditors()) {
       editor.lastOpened = state[editor.getPath()]
