@@ -249,13 +249,26 @@ describe('AtomEnvironment', () => {
 
       const [dir1, dir2] = [temp.mkdirSync('dir1-'), temp.mkdirSync('dir2-')];
 
-      let stateKey = await atom.getStateKey([dir1, dir2]);
+      let stateKey = await atom.getWindowStateKey([dir1, dir2]);
       expect(stateKey).toEqual(
-        await atom.getStateKey([dir1, dir2], { pathsOnly: true })
+        await atom.getAdoptableStateKey([dir1, dir2])
       );
       expect(stateKey).toEqual(
-        await atom.getStateKey([dir2, dir1], { pathsOnly: true })
+        await atom.getAdoptableStateKey([dir2, dir1])
       );
+    });
+
+    // Packages (e.g., `project-plus`) call this synchronously and use the
+    // result as a stable identifier for a set of paths.
+    it('synchronously returns a deterministic key from `getStateKey`', () => {
+      const [dir1, dir2] = [temp.mkdirSync('dir1-'), temp.mkdirSync('dir2-')];
+
+      let stateKey = atom.getStateKey([dir1, dir2]);
+      expect(typeof stateKey).toBe('string');
+      expect(stateKey).toMatch(/^editor-[0-9a-f]{40}$/);
+      expect(atom.getStateKey([dir2, dir1])).toBe(stateKey);
+      expect(atom.getStateKey([])).toBeNull();
+      expect(atom.getStateKey(null)).toBeNull();
     });
 
     it('saves state when the CPU is idle after a keydown or mousedown event', async () => {
@@ -474,12 +487,14 @@ describe('AtomEnvironment', () => {
       const state = Symbol('savedState');
 
       beforeEach(() => {
-        spyOn(atom, 'getStateKey').and.callFake(dirs => dirs.join(':'));
-        spyOn(atom, 'loadState').and.callFake((key) => key === __dirname ? state : null);
-        spyOn(atom, 'attemptRestoreProjectStateForPaths');
+        // Stub this first: if any later setup throws, the spec would otherwise
+        // call the real `pickFolder` and open a native dialog.
         spyOn(atom, 'pickFolder').and.callFake(callback =>
           callback([__dirname])
         );
+        spyOn(atom, 'getAdoptableStateKey').and.callFake(dirs => Promise.resolve(dirs.join(':')));
+        spyOn(atom, 'loadState').and.callFake((key) => key === __dirname ? state : null);
+        spyOn(atom, 'attemptRestoreProjectStateForPaths');
         atom.project.setPaths([]);
       });
 
@@ -850,7 +865,7 @@ describe('AtomEnvironment', () => {
       const state = Symbol('savedState');
 
       beforeEach(() => {
-        spyOn(atom, 'getStateKey').and.callFake(dirs => dirs.join(':'));
+        spyOn(atom, 'getAdoptableStateKey').and.callFake(dirs => Promise.resolve(dirs.join(':')));
         spyOn(atom, 'loadState').and.callFake(function (key) {
           if (key === __dirname) {
             return Promise.resolve(state);
