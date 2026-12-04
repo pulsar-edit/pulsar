@@ -4583,6 +4583,10 @@ module.exports = class TextEditor {
   // Assigning a grammar will cause the editor to re-tokenize based on the new
   // grammar.
   //
+  // Note that the given grammar is not guaranteed to be assigned, depending on
+  // the size of the buffer and the user's configured size limit for certain
+  // kinds of grammars.
+  //
   // * `grammar` {Grammar}
   setGrammar(grammar) {
     const buffer = this.getBuffer();
