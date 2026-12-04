@@ -414,6 +414,96 @@ describe('GrammarRegistry', () => {
     });
   });
 
+  describe('when a buffer exceeds editor.largeFileThresholdForTreeSitter', () => {
+    // Artificially low threshold for testing: 0.001 MB is about 1 KB.
+    const THRESHOLD_MB = 0.001;
+    const BIG_TEXT = 'let x = 1;\n'.repeat(200); // ~2.2 KB
+    const SMALL_TEXT = 'let x = 1;\n';
+
+    let tsGrammar, tmGrammar;
+
+    beforeEach(() => {
+      setConfigForLanguageMode('wasm-tree-sitter');
+      atom.config.set('editor.largeFileThresholdForTreeSitter', THRESHOLD_MB);
+      tsGrammar = grammarRegistry.loadGrammarSync(
+        require.resolve(
+          'language-javascript/grammars/modern-tree-sitter-javascript.cson'
+        )
+      );
+      tmGrammar = grammarRegistry.loadGrammarSync(
+        require.resolve('language-javascript/grammars/javascript.cson')
+      );
+    });
+
+    function expectNullGrammar(buffer) {
+      expect(buffer.getLanguageMode().getLanguageId()).toBe(
+        'text.plain.null-grammar'
+      );
+    }
+
+    it('assigns the Tree-sitter grammar to a buffer under the threshold', () => {
+      const buffer = new TextBuffer(SMALL_TEXT);
+      expect(grammarRegistry.assignGrammar(buffer, tsGrammar)).toBe(true);
+      expect(buffer.getLanguageMode().getGrammar()).toBe(tsGrammar);
+    });
+
+    it('falls back to the null grammar via .assignGrammar', () => {
+      const buffer = new TextBuffer(BIG_TEXT);
+      grammarRegistry.assignGrammar(buffer, tsGrammar);
+      expectNullGrammar(buffer);
+    });
+
+    it('falls back to the null grammar via .assignLanguageMode', () => {
+      const buffer = new TextBuffer(BIG_TEXT);
+      expect(grammarRegistry.assignLanguageMode(buffer, 'source.js')).toBe(true);
+      expectNullGrammar(buffer);
+    });
+
+    it('falls back to the null grammar via .autoAssignLanguageMode', () => {
+      const buffer = new TextBuffer(BIG_TEXT);
+      buffer.setPath('test.js');
+      grammarRegistry.autoAssignLanguageMode(buffer);
+      expectNullGrammar(buffer);
+    });
+
+    it('falls back to the null grammar when a better Tree-sitter grammar is added later', () => {
+      const buffer = new TextBuffer(BIG_TEXT);
+      buffer.setPath('test.js');
+      grammarRegistry.maintainLanguageMode(buffer);
+      expectNullGrammar(buffer);
+
+      // Reloading the grammar triggers `grammarAddedOrUpdated`.
+      grammarRegistry.loadGrammarSync(
+        require.resolve(
+          '../packages/language-javascript/grammars/modern-tree-sitter-javascript.cson'
+        )
+      );
+      expectNullGrammar(buffer);
+    });
+
+    it('does not affect TextMate grammars', () => {
+      const buffer = new TextBuffer(BIG_TEXT);
+      grammarRegistry.assignGrammar(buffer, tmGrammar);
+      expect(buffer.getLanguageMode().getGrammar()).toBe(tmGrammar);
+    });
+
+    it('imposes no limit when the setting is 0', () => {
+      atom.config.set('editor.largeFileThresholdForTreeSitter', 0);
+      const buffer = new TextBuffer(BIG_TEXT);
+      grammarRegistry.assignGrammar(buffer, tsGrammar);
+      expect(buffer.getLanguageMode().getGrammar()).toBe(tsGrammar);
+    });
+
+    it('respects a scope-specific value for the setting', () => {
+      atom.config.set('editor.largeFileThresholdForTreeSitter', 0, {
+        scopeSelector: '.source.js'
+      });
+      const buffer = new TextBuffer(BIG_TEXT);
+      grammarRegistry.assignGrammar(buffer, tsGrammar);
+      expect(buffer.getLanguageMode().getGrammar()).toBe(tsGrammar);
+    });
+  });
+
   describe('.selectGrammar(filePath)', () => {
     it('always returns a grammar', () => {
       const registry = new GrammarRegistry({ config: atom.config });

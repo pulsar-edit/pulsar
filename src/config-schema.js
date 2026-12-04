@@ -471,10 +471,19 @@ const configSchema = {
       },
       // These can be used as globals or scoped, thus defaults.
       largeFileThreshold: {
+        title: 'Large File Threshold (TextMate)',
         description:
-          'Files larger than this size in megabytes will open in large file mode with syntax highlighting disabled. Only applies to TextMate grammars; Tree-sitter grammars handle large files efficiently without this limitation. Set to 0 to always enable syntax highlighting regardless of file size.',
+          'Files larger than this size in megabytes will open in large file mode with syntax highlighting disabled. Only applies to TextMate grammars; Tree-sitter grammars are governed by the setting below. Set to 0 to disable this limit.',
         type: 'number',
         default: 2,
+        minimum: 0
+      },
+      largeFileThresholdForTreeSitter: {
+        title: 'Large File Threshold (Tree-sitter)',
+        description:
+          'Files larger than this size in megabytes will open with the “null” grammar and have no syntax highlighting, indentation hinting, or folding. Only applies to Tree-sitter grammars; TextMate grammars are governed by the setting above. Set to 0 to disable this limit.',
+        type: 'number',
+        default: 100,
         minimum: 0
       },
       fontFamily: {

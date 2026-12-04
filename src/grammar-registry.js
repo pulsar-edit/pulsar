@@ -202,15 +202,26 @@ module.exports = class GrammarRegistry {
 
   languageModeForGrammarAndBuffer(grammar, buffer) {
     if (grammar instanceof WASMTreeSitterGrammar) {
-      return new WASMTreeSitterLanguageMode({
-        grammar,
-        buffer,
-        config: this.config,
-        grammars: this
-      });
-    } else {
-      return new TextMateLanguageMode({ grammar, buffer, config: this.config });
+      if (this.bufferIsTooLargeForTreeSitter(buffer, grammar)) {
+        // Force assignment of a language mode that uses the null grammar.
+        grammar = this.nullGrammar;
+      } else {
+        return new WASMTreeSitterLanguageMode({
+          grammar,
+          buffer,
+          config: this.config,
+          grammars: this
+        });
+      }
     }
+    return new TextMateLanguageMode({ grammar, buffer, config: this.config });
+  }
+
+  bufferIsTooLargeForTreeSitter(buffer, grammar) {
+    // Allow this setting to be configured on a per-grammar basis. (Unlikely,
+    // but some parsers are more efficient than others.)
+    let limit = this.config.get('editor.largeFileThresholdForTreeSitter', { scope: [grammar.scopeName] });
+    return limit > 0 && buffer.getLength() >= limit * 1024 * 1024;
   }
 
   // Extended: Select a grammar for the given file path and file contents.
