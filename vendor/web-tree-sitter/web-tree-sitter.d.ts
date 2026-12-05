@@ -1,60 +1,84 @@
 declare module 'web-tree-sitter' {
-  /**
-   * A position in a multi-line text document, in terms of rows and columns.
-   *
-   * Rows and columns are zero-based.
-   */
-  export interface Point {
-	  /** The zero-based row number. */
-	  row: number;
-	  /** The zero-based column number. */
-	  column: number;
-  }
-  /**
-   *  A range of positions in a multi-line text document, both in terms of bytes
-   *  and of rows and columns.
-   */
-  export interface Range {
-	  /** The start position of the range. */
-	  startPosition: Point;
-	  /** The end position of the range. */
-	  endPosition: Point;
-	  /** The start index of the range. */
-	  startIndex: number;
-	  /** The end index of the range. */
-	  endIndex: number;
-  }
-  /**
-   * A summary of a change to a text document.
-   */
-  export interface Edit {
-	  /** The start position of the change. */
-	  startPosition: Point;
-	  /** The end position of the change before the edit. */
-	  oldEndPosition: Point;
-	  /** The end position of the change after the edit. */
-	  newEndPosition: Point;
-	  /** The start index of the change. */
-	  startIndex: number;
-	  /** The end index of the change before the edit. */
-	  oldEndIndex: number;
-	  /** The end index of the change after the edit. */
-	  newEndIndex: number;
-  }
-  /**
-   * A callback for parsing that takes an index and point, and should return a string.
-   */
-  export type ParseCallback = (index: number, position: Point) => string | undefined;
-  /**
-	* A callback that receives the parse state during parsing.
-	*/
-  export type ProgressCallback = (progress: ParseState) => boolean;
-  /**
-   * A callback for logging messages.
-   *
-   * If `isLex` is `true`, the message is from the lexer, otherwise it's from the parser.
-   */
-  export type LogCallback = (message: string, isLex: boolean) => void;
+	/**
+	 * A position in a multi-line text document, in terms of rows and columns.
+	 *
+	 * Rows and columns are zero-based.
+	 */
+	export interface Point {
+		/** The zero-based row number. */
+		row: number;
+		/** The zero-based column number. */
+		column: number;
+	}
+	/**
+	 *  A range of positions in a multi-line text document, both in terms of bytes
+	 *  and of rows and columns.
+	 */
+	export interface Range {
+		/** The start position of the range. */
+		startPosition: Point;
+		/** The end position of the range. */
+		endPosition: Point;
+		/** The start index of the range. */
+		startIndex: number;
+		/** The end index of the range. */
+		endIndex: number;
+	}
+	/**
+	 * A callback for parsing that takes an index and point, and should return a string.
+	 */
+	export type ParseCallback = (index: number, position: Point) => string | undefined;
+	/**
+	 * A callback that receives the parse state during parsing.
+	 */
+	export type ProgressCallback = (progress: ParseState) => boolean;
+	/**
+	 * A callback for logging messages.
+	 *
+	 * If `isLex` is `true`, the message is from the lexer, otherwise it's from the parser.
+	 */
+	export type LogCallback = (message: string, isLex: boolean) => void;
+	export class Edit {
+		/** The start position of the change. */
+		startPosition: Point;
+		/** The end position of the change before the edit. */
+		oldEndPosition: Point;
+		/** The end position of the change after the edit. */
+		newEndPosition: Point;
+		/** The start index of the change. */
+		startIndex: number;
+		/** The end index of the change before the edit. */
+		oldEndIndex: number;
+		/** The end index of the change after the edit. */
+		newEndIndex: number;
+		constructor({ startIndex, oldEndIndex, newEndIndex, startPosition, oldEndPosition, newEndPosition, }: {
+			startIndex: number;
+			oldEndIndex: number;
+			newEndIndex: number;
+			startPosition: Point;
+			oldEndPosition: Point;
+			newEndPosition: Point;
+		});
+		/**
+		 * Edit a point and index to keep it in-sync with source code that has been edited.
+		 *
+		 * This function updates a single point's byte offset and row/column position
+		 * based on an edit operation. This is useful for editing points without
+		 * requiring a tree or node instance.
+		 */
+		editPoint(point: Point, index: number): {
+			point: Point;
+			index: number;
+		};
+		/**
+		 * Edit a range to keep it in-sync with source code that has been edited.
+		 *
+		 * This function updates a range's start and end positions based on an edit
+		 * operation. This is useful for editing ranges without requiring a tree
+		 * or node instance.
+		 */
+		editRange(range: Range): Range;
+	}
 	/**
 	 * Options for parsing
 	 *
@@ -130,10 +154,10 @@ declare module 'web-tree-sitter' {
 		/**
 		 * This must always be called before creating a Parser.
 		 *
-		 * You can optionally pass in options to configure the WASM module, the most common
+		 * You can optionally pass in options to configure the Wasm module, the most common
 		 * one being `locateFile` to help the module find the `.wasm` file.
 		 */
-		static init(moduleOptions?: EmscriptenModule): Promise<void>;
+		static init(moduleOptions?: Partial<EmscriptenModule>): Promise<void>;
 		/**
 		 * Create a new parser.
 		 */
@@ -170,8 +194,8 @@ declare module 'web-tree-sitter' {
 		/**
 		 * Instruct the parser to start the next parse from the beginning.
 		 *
-		 * If the parser previously failed because of a timeout, cancellation,
-		 * or callback, then by default, it will resume where it left off on the
+		 * If the parser previously failed because of a callback,
+		 * then by default, it will resume where it left off on the
 		 * next call to {@link Parser#parse} or other parsing functions.
 		 * If you don't want to resume, and instead intend to use this parser to
 		 * parse some other document, you must call `reset` first.
@@ -179,30 +203,12 @@ declare module 'web-tree-sitter' {
 		reset(): void;
 		/** Get the ranges of text that the parser will include when parsing. */
 		getIncludedRanges(): Range[];
-		/**
-		 * @deprecated since version 0.25.0, prefer passing a progress callback to {@link Parser#parse}
-		 *
-		 * Get the duration in microseconds that parsing is allowed to take.
-		 *
-		 * This is set via {@link Parser#setTimeoutMicros}.
-		 */
-		getTimeoutMicros(): number;
-		/**
-		 * @deprecated since version 0.25.0, prefer passing a progress callback to {@link Parser#parse}
-		 *
-		 * Set the maximum duration in microseconds that parsing should be allowed
-		 * to take before halting.
-		 *
-		 * If parsing takes longer than this, it will halt early, returning `null`.
-		 * See {@link Parser#parse} for more information.
-		 */
-		setTimeoutMicros(timeout: number): void;
 		/** Set the logging callback that a parser should use during parsing. */
 		setLogger(callback: LogCallback | boolean | null): this;
 		/** Get the parser's current logger. */
 		getLogger(): LogCallback | null;
 	}
-	class LanguageMetadata {
+	interface LanguageMetadata {
 		readonly major_version: number;
 		readonly minor_version: number;
 		readonly patch_version: number;
@@ -226,11 +232,6 @@ declare module 'web-tree-sitter' {
 		 * Gets the name of the language.
 		 */
 		get name(): string | null;
-		/**
-		 * @deprecated since version 0.25.0, use {@link Language#abiVersion} instead
-		 * Gets the version of the language.
-		 */
-		get version(): number;
 		/**
 		 * Gets the ABI version of the language.
 		 */
@@ -299,8 +300,9 @@ declare module 'web-tree-sitter' {
 		 * This returns `null` if state is invalid for this language.
 		 *
 		 * Iterating {@link LookaheadIterator} will yield valid symbols in the given
-		 * parse state. Newly created lookahead iterators will return the `ERROR`
-		 * symbol from {@link LookaheadIterator#currentType}.
+		 * parse state. A newly created iterator is not positioned on a symbol, so
+		 * {@link LookaheadIterator#currentType} returns `null` until the first
+		 * iteration step.
 		 *
 		 * Lookahead iterators can be useful for generating suggestions and improving
 		 * syntax error diagnostics. To get symbols valid in an `ERROR` node, use the
@@ -310,23 +312,17 @@ declare module 'web-tree-sitter' {
 		 */
 		lookaheadIterator(stateId: number): LookaheadIterator | null;
 		/**
-		 * @deprecated since version 0.25.0, call `new` on a {@link Query} instead
-		 *
-		 * Create a new query from a string containing one or more S-expression
-		 * patterns.
-		 *
-		 * The query is associated with a particular language, and can only be run
-		 * on syntax nodes parsed with that language. References to Queries can be
-		 * shared between multiple threads.
-		 *
-		 * @link {@see https://tree-sitter.github.io/tree-sitter/using-parsers/queries}
-		 */
-		query(source: string): Query;
-		/**
 		 * Load a language from a WebAssembly module.
-		 * The module can be provided as a path to a file or as a buffer.
+		 * The module can be provided as a path to a file, a `URL` to a file, or as a
+		 * buffer.
 		 */
-		static load(input: string | Uint8Array): Promise<Language>;
+		static load(input: string | URL | Uint8Array): Promise<Language>;
+		private static loadFromWasmExports;
+		/**
+		 * Load a language synchronously from a pre-compiled WebAssembly module.
+		 * Use this when the host environment provides a `WebAssembly.Module` directly.
+		 */
+		static loadSync(wasmModule: WebAssembly.Module): Language;
 	}
 	/** A tree that represents the syntactic structure of a source code file. */
 	export class Tree {
@@ -490,13 +486,13 @@ declare module 'web-tree-sitter' {
 		 *
 		 * See also {@link Node#children}.
 		 */
-		childrenForFieldName(fieldName: string): (Node | null)[];
+		childrenForFieldName(fieldName: string): Node[];
 		/**
 		  * Get an array of this node's children with a given field id.
 		  *
 		  * See also {@link Node#childrenForFieldName}.
 		  */
-		childrenForFieldId(fieldId: number): (Node | null)[];
+		childrenForFieldId(fieldId: number): Node[];
 		/** Get the node's first child that contains or starts after the given byte offset. */
 		firstChildForIndex(index: number): Node | null;
 		/** Get the node's first named child that contains or starts after the given byte offset. */
@@ -531,13 +527,13 @@ declare module 'web-tree-sitter' {
 		 * If you're walking the tree recursively, you may want to use the
 		 * {@link TreeCursor} APIs directly instead.
 		 */
-		get children(): (Node | null)[];
+		get children(): Node[];
 		/**
 		 * Iterate over this node's named children.
 		 *
 		 * See also {@link Node#children}.
 		 */
-		get namedChildren(): (Node | null)[];
+		get namedChildren(): Node[];
 		/**
 		 * Get the descendants of this node that are the given type, or in the given types array.
 		 *
@@ -545,7 +541,7 @@ declare module 'web-tree-sitter' {
 		 *
 		 * Additionally, a `startPosition` and `endPosition` can be passed in to restrict the search to a byte range.
 		 */
-		descendantsOfType(types: string | string[], startPosition?: Point, endPosition?: Point): (Node | null)[];
+		descendantsOfType(types: string | string[], startPosition?: Point, endPosition?: Point): Node[];
 		/** Get this node's next sibling. */
 		get nextSibling(): Node | null;
 		/** Get this node's previous sibling. */
@@ -730,10 +726,10 @@ declare module 'web-tree-sitter' {
 		gotoFirstChildForIndex(goalIndex: number): boolean;
 		/**
 		 * Move this cursor to the first child of its current node that contains or
-		 * starts after the given byte offset.
+		 * starts after the given position.
 		 *
-		 * This returns the index of the child node if one was found, and returns
-		 * `null` if no such child was found.
+		 * This returns `true` if the cursor successfully moved to a child node, and returns
+		 * `false` if no such child was found.
 		 */
 		gotoFirstChildForPosition(goalPosition: Point): boolean;
 		/**
@@ -757,10 +753,26 @@ declare module 'web-tree-sitter' {
 		startPosition?: Point;
 		/** The end position of the range to query */
 		endPosition?: Point;
+		/** The start position of the range to query  Only the matches that are fully
+		 *  contained within provided range will be returned.
+		 **/
+		startContainingPosition?: Point;
+		/** The end position of the range to query  Only the matches that are fully
+		 *  contained within provided range will be returned.
+		 **/
+		endContainingPosition?: Point;
 		/** The start index of the range to query */
 		startIndex?: number;
 		/** The end index of the range to query */
 		endIndex?: number;
+		/** The start index of the range to query  Only the matches that are fully
+		 *  contained within provided range will be returned.
+		 **/
+		startContainingIndex?: number;
+		/** The end index of the range to query  Only the matches that are fully
+		 *  contained within provided range will be returned.
+		 **/
+		endContainingIndex?: number;
 		/**
 		 * The maximum number of in-progress matches for this query.
 		 * The limit must be > 0 and <= 65536.
@@ -783,13 +795,6 @@ declare module 'web-tree-sitter' {
 		 * Set to `null` to remove the maximum start depth.
 		 */
 		maxStartDepth?: number;
-		/**
-		 * The maximum duration in microseconds that query execution should be allowed to
-		 * take before halting.
-		 *
-		 * If query execution takes longer than this, it will halt early, returning an empty array.
-		 */
-		timeoutMicros?: number;
 		/**
 		 * A function that will be called periodically during the execution of the query to check
 		 * if query execution should be cancelled. You can also use this to instrument query execution
@@ -837,8 +842,6 @@ declare module 'web-tree-sitter' {
 	}
 	/** A match of a {@link Query} to a particular set of {@link Node}s. */
 	export interface QueryMatch {
-		/** @deprecated since version 0.25.0, use `patternIndex` instead. */
-		pattern: number;
 		/** The index of the pattern that matched. */
 		patternIndex: number;
 		/** The captures associated with the match. */
@@ -974,9 +977,9 @@ declare module 'web-tree-sitter' {
 		 * of in-progress matches.
 		 */
 		didExceedMatchLimit(): boolean;
-		/** Get the byte offset where the given pattern starts in the query's source. */
+		/** Get the index where the given pattern starts in the query's source. */
 		startIndexForPattern(patternIndex: number): number;
-		/** Get the byte offset where the given pattern ends in the query's source. */
+		/** Get the index where the given pattern ends in the query's source. */
 		endIndexForPattern(patternIndex: number): number;
 		/** Get the number of patterns in the query. */
 		patternCount(): number;
@@ -987,18 +990,30 @@ declare module 'web-tree-sitter' {
 		/** Check if a given pattern within a query has a single root node. */
 		isPatternNonLocal(patternIndex: number): boolean;
 		/**
-		 * Check if a given step in a query is 'definite'.
+		 * Check if the step at the given index in the query's source is 'definite'.
 		 *
 		 * A query step is 'definite' if its parent pattern will be guaranteed to
 		 * match successfully once it reaches the step.
 		 */
-		isPatternGuaranteedAtStep(byteIndex: number): boolean;
+		isPatternGuaranteedAtStep(index: number): boolean;
 	}
 	export class LookaheadIterator implements Iterable<string> {
-		/** Get the current symbol of the lookahead iterator. */
-		get currentTypeId(): number;
-		/** Get the current symbol name of the lookahead iterator. */
-		get currentType(): string;
+		/**
+		 * Get the current symbol of the lookahead iterator.
+		 *
+		 * Returns `null` if the iterator is not positioned on a symbol:
+		 *
+		 * - Before the first iteration step
+		 * - After the iterator is exhausted
+		 * - After a {@link reset} or {@link resetState} call
+		 */
+		get currentTypeId(): number | null;
+		/**
+		 * Get the current symbol name of the lookahead iterator.
+		 *
+		 * Returns `null` if the iterator is not positioned on a symbol.
+		 */
+		get currentType(): string | null;
 		/** Delete the lookahead iterator, freeing its resources. */
 		delete(): void;
 		/**
@@ -1027,4 +1042,4 @@ declare module 'web-tree-sitter' {
 	export {};
 }
 
-//# sourceMappingURL=web-tree-sitter.d.ts.map
+//# sourceMappingURL=web-tree-sitter.d.cts.map

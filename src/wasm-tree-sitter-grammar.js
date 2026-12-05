@@ -7,7 +7,17 @@ const { CompositeDisposable, Disposable, Emitter } = require('event-kit');
 const { File } = require('@pulsar-edit/pathwatcher');
 const { normalizeDelimiters } = require('./comment-utils.js');
 
-const parserInitPromise = Parser.init();
+const TREE_SITTER_MODULE = {
+  // This call to `readFileSync` is roughly equivalent to what Emscripten was
+  // doing before. We do it here so that we don't have to rely on Emscripten's
+  // platform detection; Electron should be treated like Node, but it ends up
+  // being treated like a browser.
+  wasmBinary: fs.readFileSync(
+    path.join(__dirname, '..', 'vendor', 'web-tree-sitter', 'web-tree-sitter.wasm')
+  )
+};
+
+const parserInitPromise = Parser.init(TREE_SITTER_MODULE);
 
 function isPosition(obj) {
   return ('row' in obj && 'column' in obj);
@@ -86,7 +96,9 @@ module.exports = class WASMTreeSitterGrammar {
     if (this.LANGUAGE_CACHE.has(grammarPath)) {
       return this.LANGUAGE_CACHE.get(grammarPath);
     }
-    let language = await Language.load(grammarPath);
+    let language = await Language.load(
+      upgradeLegacyDylinkSection(await fs.promises.readFile(grammarPath))
+    );
     this.LANGUAGE_CACHE.set(grammarPath, language);
     return language;
   }
@@ -640,4 +652,60 @@ function buildRegex(value) {
   if (Array.isArray(value)) value = value.map(_ => `(${_})`).join('|');
   if (typeof value === 'string') return new RegExp(value);
   return null;
+}
+
+// Grammars built with older Emscripten use a legacy `dylink` custom section
+// that newer Emscripten loaders refuse. Rewrite it as an equivalent `dylink.0`
+// section so these grammars keep working without needing to be rebuilt.
+function upgradeLegacyDylinkSection(buffer) {
+  // The dylink section must be the first section, right after the 8-byte
+  // header, and is a custom section (id 0).
+  if (buffer[8] !== 0) return buffer;
+  let offset = 9;
+  const readLEB = () => {
+    let result = 0, shift = 0, byte;
+    do {
+      byte = buffer[offset++];
+      result |= (byte & 0x7f) << shift;
+      shift += 7;
+    } while (byte & 0x80);
+    return result >>> 0;
+  };
+  const encodeLEB = (n) => {
+    const out = [];
+    do {
+      let byte = n & 0x7f;
+      n >>>= 7;
+      if (n) byte |= 0x80;
+      out.push(byte);
+    } while (n);
+    return Buffer.from(out);
+  };
+
+  const sectionSize = readLEB();
+  const sectionEnd = offset + sectionSize;
+  const nameLength = readLEB();
+  const name = buffer.toString('latin1', offset, offset + nameLength);
+  offset += nameLength;
+  if (name !== 'dylink') return buffer;
+
+  // memorySize, memoryAlign, tableSize, tableAlign
+  const memInfoStart = offset;
+  for (let i = 0; i < 4; i++) readLEB();
+  const memInfo = buffer.subarray(memInfoStart, offset);
+  // Needed-libraries count plus strings; same encoding in both formats.
+  const needed = buffer.subarray(offset, sectionEnd);
+
+  const newName = Buffer.from('dylink.0', 'latin1');
+  const content = Buffer.concat([
+    encodeLEB(newName.length), newName,
+    Buffer.from([1]), encodeLEB(memInfo.length), memInfo,  // WASM_DYLINK_MEM_INFO
+    Buffer.from([2]), encodeLEB(needed.length), needed,    // WASM_DYLINK_NEEDED
+  ]);
+
+  return Buffer.concat([
+    buffer.subarray(0, 8),
+    Buffer.from([0]), encodeLEB(content.length), content,
+    buffer.subarray(sectionEnd),
+  ]);
 }
