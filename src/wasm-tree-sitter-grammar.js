@@ -74,7 +74,7 @@ function wrapQueryCaptures(QueryPrototype) {
 wrapQueryCaptures(Query.prototype);
 
 // Extended: This class holds an instance of a Tree-sitter grammar.
-module.exports = class WASMTreeSitterGrammar {
+class WASMTreeSitterGrammar {
 
   // Cache each `Language` instance at its own path.
   static LANGUAGE_CACHE = new Map();
@@ -645,6 +645,10 @@ module.exports = class WASMTreeSitterGrammar {
   }
   /* eslint-enable no-unused-vars */
 }
+
+WASMTreeSitterGrammar.TREE_SITTER_MODULE = TREE_SITTER_MODULE;
+
+module.exports = WASMTreeSitterGrammar;
 
 function buildRegex(value) {
   // Allow multiple alternatives to be specified via an array, for
