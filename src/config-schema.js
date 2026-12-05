@@ -483,7 +483,7 @@ const configSchema = {
         description:
           'Files larger than this size in megabytes will open with the “null” grammar and have no syntax highlighting, indentation hinting, or folding. Only applies to Tree-sitter grammars; TextMate grammars are governed by the setting above. Set to 0 to disable this limit.',
         type: 'number',
-        default: 100,
+        default: 50,
         minimum: 0
       },
       fontFamily: {
