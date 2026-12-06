@@ -36,6 +36,14 @@ const FOLD_CACHE_CHUNK_ROWS = 256;
 // whole-buffer injections query doesn't lock up the UI.
 const INJECTION_BATCH_ROWS = 20000;
 
+// The most characters we hand to Tree-sitter per call of a parse callback.
+// The parser asks for more text whenever it runs off the end of a chunk, so
+// any non-empty chunk is valid; this only trades callback frequency against
+// wasted copying. (`web-tree-sitter` copies up to ~5,120 UTF-16 code units of
+// whatever we return into WASM memory, one at a time, on every call — even if
+// the lexer resets and discards most of the chunk.)
+const PARSE_CALLBACK_CHUNK_CHARS = 1024;
+
 const FUNCTION_TRUE = () => true;
 
 function last(array) {
@@ -827,11 +835,12 @@ class WASMTreeSitterLanguageMode {
     let parseDone = false;
     let text = this.buffer.getText();
     this.cachedCurrentBufferText = text;
-    let callback = (index, _, endIndex) => {
+    // `web-tree-sitter` calls this with `(index, position)` only.
+    let callback = (index) => {
       // Stick with a frozen copy of the text at parse time… until parsing is
       // done, at which point we should use the latest buffer text.
       let currentText = parseDone ? this.cachedCurrentBufferText : text;
-      return currentText.slice(index, endIndex);
+      return currentText.slice(index, index + PARSE_CALLBACK_CHUNK_CHARS);
     };
     let progressCallback = makeProgressCallback(this.syncTimeoutMicros);
 
@@ -935,9 +944,10 @@ class WASMTreeSitterLanguageMode {
 
     let text = this.buffer.getText();
     this.cachedCurrentBufferText = text;
-    let callback = (index, _, endIndex) => {
+    // `web-tree-sitter` calls this with `(index, position)` only.
+    let callback = (index) => {
       let currentText = this.cachedCurrentBufferText;
-      return currentText.slice(index, endIndex);
+      return currentText.slice(index, index + PARSE_CALLBACK_CHUNK_CHARS);
     };
 
     if (devMode && tag) { console.time(tag); }
