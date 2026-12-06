@@ -31,6 +31,11 @@ const PARSERS_IN_USE = new Set();
 // used as the window size when scanning forward for a `@fold.end`.
 const FOLD_CACHE_CHUNK_ROWS = 256;
 
+// Injection candidates for ranges taller than this are gathered in windows of
+// this many rows, yielding to the event loop in between, so that a
+// whole-buffer injections query doesn't lock up the UI.
+const INJECTION_BATCH_ROWS = 20000;
+
 const FUNCTION_TRUE = () => true;
 
 function last(array) {
@@ -3906,8 +3911,18 @@ class LanguageLayer {
       this.languageMode.emitFoldUpdate(range);
     }
 
-    if (affectedRange) {
-      let injectionPromise = this._populateInjections(affectedRange, nodeRangeSet);
+    // A previous batched injection pass may have been abandoned partway
+    // because the tree changed; finish its work now.
+    let injectionRange = affectedRange;
+    if (this.pendingInjectionRange) {
+      injectionRange = injectionRange ?
+        injectionRange.union(this.pendingInjectionRange) :
+        this.pendingInjectionRange;
+      this.pendingInjectionRange = null;
+    }
+
+    if (injectionRange) {
+      let injectionPromise = this._populateInjections(injectionRange, nodeRangeSet);
       if (injectionPromise) {
         params.async = true;
         return injectionPromise;
@@ -4139,8 +4154,6 @@ class LanguageLayer {
   _populateInjections(range, nodeRangeSet) {
     if (!this.tree) { return; }
 
-    const promises = [];
-
     // We won't touch _all_ injections, but we will touch any injection that
     // could possibly have been affected by this layer's update.
     let existingInjectionMarkers = Array.from(this.childLayerMarkers)
@@ -4181,11 +4194,29 @@ class LanguageLayer {
       .filter(m => range.containsRange(m.getRange()));
     existingInjectionMarkers.sort((a, b) => a.compare(b));
 
-    const markersToUpdate = new Map();
+    let rangeRows = Math.min(range.end.row, this.buffer.getLastRow()) - range.start.row;
+    if (rangeRows > INJECTION_BATCH_ROWS) {
+      return this._gatherInjectionCandidatesInBatches(range).then(candidates => {
+        // `null` means the tree changed while we were gathering; the range
+        // has been queued for the next update.
+        if (!candidates) { return; }
+        return this._applyInjectionCandidates(candidates, existingInjectionMarkers, nodeRangeSet);
+      });
+    }
 
-    // Gather all the nodes within the range that could possibly prompt the
-    // creation of injection points.
-    const candidates = this._injectionCandidatesForRange(range);
+    return this._applyInjectionCandidates(
+      this._injectionCandidatesForRange(range),
+      existingInjectionMarkers,
+      nodeRangeSet
+    );
+  }
+
+  // Creates, reuses, and destroys injection layers to match the given
+  // candidates, which must be in buffer order. Returns a promise that
+  // resolves when all affected injection layers have been updated.
+  _applyInjectionCandidates(candidates, existingInjectionMarkers, nodeRangeSet) {
+    const promises = [];
+    const markersToUpdate = new Map();
 
     let existingInjectionMarkerIndex = 0;
     let newLanguageLayers = 0;
@@ -4374,11 +4405,10 @@ class LanguageLayer {
     return Promise.all(promises);
   }
 
-  // Returns `{ node, injectionPoint }` pairs, in buffer order, for every node
-  // within `range` that might produce an injection.
-  _injectionCandidatesForRange(range) {
+  // `seen` may be shared across calls (when gathering in windows) so that a
+  // node spanning a window boundary isn't offered twice.
+  _injectionCandidatesForRange(range, seen = new Map()) {
     let { grammar } = this;
-    let seen = new Map();
     let results = [];
     let query = grammar.getInjectionsQuery?.();
 
@@ -4418,9 +4448,49 @@ class LanguageLayer {
       // Skip helper captures used only by predicates (e.g., `@_prop`).
       let injectionPoint = grammar.getInjectionPointForCaptureName(name);
       if (!injectionPoint) continue;
-      // Quantified patterns can capture the same node more than once.
+      // Also covers quantified patterns capturing the same node twice.
       if (isNew(node, injectionPoint)) {
         results.push({ node, injectionPoint });
+      }
+    }
+    return results;
+  }
+
+  // Like `_injectionCandidatesForRange`, but queries in windows of
+  // `INJECTION_BATCH_ROWS` rows and yields to the event loop in between.
+  //
+  // Resolves with all candidates, in buffer order — or with `null` if the
+  // tree was edited, replaced, or destroyed mid-gather, in which case the
+  // range is queued in `pendingInjectionRange` for the next update.
+  async _gatherInjectionCandidatesInBatches(range) {
+    let tree = this.tree;
+    let end = Point.min(range.end, this.buffer.getEndPosition());
+    let seen = new Map();
+    let results = [];
+    let windowStart = Point.fromObject(range.start);
+
+    while (windowStart.isLessThan(end)) {
+      let windowEnd = Point.min(new Point(windowStart.row + INJECTION_BATCH_ROWS, 0), end);
+      let candidates = this._injectionCandidatesForRange(
+        new Range(windowStart, windowEnd), seen
+      );
+      for (let candidate of candidates) {
+        results.push(candidate);
+      }
+      windowStart = windowEnd;
+      if (!windowStart.isLessThan(end)) break;
+
+      await new Promise(resolve => setImmediate(resolve));
+
+      // Buffer edits call `tree.edit` on this same tree, so identity alone
+      // isn't enough; `hasChanges` catches in-place edits.
+      if (this.destroyed || this.tree !== tree || tree.rootNode.hasChanges) {
+        if (!this.destroyed) {
+          this.pendingInjectionRange = this.pendingInjectionRange ?
+            this.pendingInjectionRange.union(range) :
+            range;
+        }
+        return null;
       }
     }
     return results;
