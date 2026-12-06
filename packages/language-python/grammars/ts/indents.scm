@@ -117,23 +117,6 @@
   (#set! capture.final)
 )
 
-; Special case for try/except statements, since they don't seem to be valid
-; until they're fully intact. If we don't do this, `except` doesn't dedent.
-;
-; This is like the `elif`/`else` problem below, but it's trickier because an
-; identifier could plausibly begin with the string `except` and we don't want
-; to make an across-the-board assumption.
-(ERROR
-  "try"
-  ":" @indent
-  (block
-    (expression_statement
-      (identifier) @dedent
-      (#match? @dedent "except")
-    )
-  )
-)
-
 (function_definition
   ":" @_IGNORE_
   .
