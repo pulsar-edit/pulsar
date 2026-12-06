@@ -1042,4 +1042,4 @@ declare module 'web-tree-sitter' {
 	export {};
 }
 
-//# sourceMappingURL=web-tree-sitter.d.cts.map
+//# sourceMappingURL=web-tree-sitter.d.ts.map

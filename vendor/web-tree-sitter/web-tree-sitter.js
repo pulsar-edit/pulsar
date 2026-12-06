@@ -4144,4 +4144,4 @@ var Query = class {
   TreeCursor
 });
 module.exports.default = module.exports;
-//# sourceMappingURL=web-tree-sitter.cjs.map
+//# sourceMappingURL=web-tree-sitter.js.map

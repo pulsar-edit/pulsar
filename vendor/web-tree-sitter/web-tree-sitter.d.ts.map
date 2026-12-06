@@ -1,6 +1,6 @@
 {
 	"version": 3,
-	"file": "web-tree-sitter.d.cts",
+	"file": "web-tree-sitter.d.ts",
 	"names": [
 		"Point",
 		"Range",
