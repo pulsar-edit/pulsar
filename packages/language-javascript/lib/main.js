@@ -3,6 +3,11 @@ exports.activate = function () {
 
   atom.grammars.addInjectionPoint('source.js', {
     type: 'call_expression',
+    query: `
+        (call_expression
+          function: [(identifier) (call_expression) (member_expression)]
+          arguments: (template_string)) @injection
+      `,
 
     language(callExpression) {
       const { firstChild } = callExpression;
@@ -28,6 +33,12 @@ exports.activate = function () {
 
   atom.grammars.addInjectionPoint('source.js', {
     type: 'assignment_expression',
+    query: `
+      ((assignment_expression
+        left: (member_expression property: (property_identifier) @_prop)
+        right: (template_string)) @injection
+        (#eq? @_prop "innerHTML"))
+    `,
 
     language(expression) {
       const { firstChild } = expression;
@@ -59,6 +70,7 @@ exports.activate = function () {
 
   atom.grammars.addInjectionPoint('source.js', {
     type: 'comment',
+    query: String.raw`((comment) @injection (#match? @injection "^/\\*\\*"))`,
     language(comment) {
       if (comment.text.startsWith('/**')) return 'jsdoc';
     },

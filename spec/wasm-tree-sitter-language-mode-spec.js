@@ -1635,6 +1635,29 @@ describe('WASMTreeSitterLanguageMode', () => {
         buffer.setLanguageMode(languageMode);
         await promise;
       });
+
+      it('only offers nodes that match an injection point’s query', async () => {
+        jasmine.useRealClock();
+        let language = jasmine.createSpy('language').and.returnValue('html');
+        jsGrammar.addInjectionPoint({
+          ...HTML_TEMPLATE_LITERAL_INJECTION_POINT,
+          query: `(call_expression arguments: (template_string)) @injection`,
+          language
+        });
+        atom.grammars.addGrammar(jsGrammar);
+        atom.grammars.addGrammar(htmlGrammar);
+        buffer.setText('foo();\nbar(1, 2);\nhtml `<b>x</b>`;');
+
+        const languageMode = new WASMTreeSitterLanguageMode({
+          grammar: jsGrammar, buffer, config: atom.config, grammars: atom.grammars
+        });
+        buffer.setLanguageMode(languageMode);
+        await languageMode.ready;
+
+        // Only the tagged template matched; `foo()` and `bar(1, 2)` never
+        // reached JS.
+        expect(language.calls.count()).toBe(1);
+      });
     });
   });
 
