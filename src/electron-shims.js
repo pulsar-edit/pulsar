@@ -37,13 +37,13 @@ path.basename = function (path, ext) {
   return basename(path, ext);
 };
 
-electron.ipcRenderer.sendChannel = function() {
+electron.ipcRenderer.sendChannel = function () {
   const Grim = require('grim');
   Grim.deprecate('Use `ipcRenderer.send` instead of `ipcRenderer.sendChannel`');
   return this.send.apply(this, arguments);
 };
 
-function oldRemoteRequire (remote) {
+function oldRemoteRequire(remote) {
   const remoteRequire = remote.require.bind(remote)
 
   return (moduleName) => {
@@ -97,21 +97,31 @@ function oldRemoteRequire (remote) {
         return remoteRequire(moduleName);
     }
   }
-};
+}
 
 if (!electron._remotePatched) {
-  electron._remotePatched = true
+  // This makes it possible to be checked directly, but it won't be enumerated
+  // as a property when introspecting.
+  Object.defineProperty(electron, '_remotePatched', { value: true });
 
   if (electron.remote) {
     electron.remote.require = oldRemoteRequire(electron.remote);
   } else {
+    let cachedRemote;
     Object.defineProperty(electron, 'remote', {
-      get: () => {
+      // Make this enumerable so that `import * as electron from 'electron'`
+      // catches it. Some packages still depend on being able to access
+      // `electron.remote` this way.
+      enumerable: true,
+      configurable: true,
+      get() {
         const Grim = require('grim');
         Grim.deprecate("electron.remote is deprecated and removed! Use require('@electron/remote') instead");
-        let remote = require('@electron/remote');
-        remote.require = oldRemoteRequire(remote);
-        return remote;
+        if (!cachedRemote) {
+          cachedRemote = require('@electron/remote');
+          cachedRemote.require = oldRemoteRequire(cachedRemote);
+        }
+        return cachedRemote;
       }
     });
   }
