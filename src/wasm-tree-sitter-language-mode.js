@@ -296,6 +296,15 @@ class WASMTreeSitterLanguageMode {
         return this.getOrCreateParserForLanguage(language);
       })
       .then(() => this.rootLanguageLayer?.update(null, { id: 0 }))
+      .then(shouldEndTransaction => {
+        // If the buffer was edited while this initial update was in progress,
+        // that edit's own update returned `false` and this update adopted it.
+        // Settle that transaction here, as `bufferDidFinishTransaction` would
+        // have; otherwise `atTransactionEnd` waits until the next edit.
+        if (shouldEndTransaction && this.resolveNextTransaction) {
+          this.didFinishRootLayerUpdate(true);
+        }
+      })
       .then(() => this.emitter.emit('did-tokenize'));
   }
 
@@ -425,38 +434,47 @@ class WASMTreeSitterLanguageMode {
     }
 
     this.rootLanguageLayer.update(null, { id }).then(shouldEndTransaction => {
-      if (shouldEndTransaction) {
-        this.lastTransactionEditedRange = this.rootLanguageLayer?.lastTransactionEditedRange;
-        this.lastTransactionChangeCount = this.transactionChangeCount;
-        this.lastTransactionAutoIndentRequests = this.autoIndentRequests;
-      }
-
-      let allLayers = this.getAllInjectionLayers();
-      for (let layer of allLayers) {
-        // Either the tree got re-parsed — and it's now up-to-date — or it
-        // didn't, which means that the edits in the tree did not affect the
-        // layer's contents. Either way, the tree is safe to use. (This is part
-        // of why we keep a separate boolean instead of checking the tree
-        // directly — we have a looser definition of "clean.")
-        layer.treeIsDirty = false;
-
-        // If this layer didn't get updated, then it didn't need to, and the
-        // edits made in the last transaction are no longer relevant.
-        layer.editedRange = null;
-      }
-
-      // At this point, all trees are safely re-parsed, including those of
-      // injection layers. So we can proceed with any actions that were waiting
-      // on a clean tree.
-      if (shouldEndTransaction) {
-        this.resolveNextTransactionPromise();
-        this.transactionChangeCount = 0;
-        this.autoIndentRequests = 0;
-        // Since a new transaction is starting, we can reset our reparse
-        // budget.
-        this.currentTransactionReparseBudgetMs = this.transactionReparseBudgetMs;
-      }
+      this.didFinishRootLayerUpdate(shouldEndTransaction);
     });
+  }
+
+  // Called when an update of the root layer finishes. `shouldEndTransaction`
+  // is `true` when that update owned the current transaction (possibly having
+  // adopted later ones whose own updates returned `false`); in that case we
+  // settle the transaction so that `atTransactionEnd` can resolve.
+  didFinishRootLayerUpdate(shouldEndTransaction) {
+    if (this.destroyed) { return; }
+    if (shouldEndTransaction) {
+      this.lastTransactionEditedRange = this.rootLanguageLayer?.lastTransactionEditedRange;
+      this.lastTransactionChangeCount = this.transactionChangeCount;
+      this.lastTransactionAutoIndentRequests = this.autoIndentRequests;
+    }
+
+    let allLayers = this.getAllInjectionLayers();
+    for (let layer of allLayers) {
+      // Either the tree got re-parsed — and it's now up-to-date — or it
+      // didn't, which means that the edits in the tree did not affect the
+      // layer's contents. Either way, the tree is safe to use. (This is part
+      // of why we keep a separate boolean instead of checking the tree
+      // directly — we have a looser definition of "clean.")
+      layer.treeIsDirty = false;
+
+      // If this layer didn't get updated, then it didn't need to, and the
+      // edits made in the last transaction are no longer relevant.
+      layer.editedRange = null;
+    }
+
+    // At this point, all trees are safely re-parsed, including those of
+    // injection layers. So we can proceed with any actions that were waiting
+    // on a clean tree.
+    if (shouldEndTransaction) {
+      this.resolveNextTransactionPromise();
+      this.transactionChangeCount = 0;
+      this.autoIndentRequests = 0;
+      // Since a new transaction is starting, we can reset our reparse
+      // budget.
+      this.currentTransactionReparseBudgetMs = this.transactionReparseBudgetMs;
+    }
   }
 
   // Invalidate fold caches for the rows touched by the given range.

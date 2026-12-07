@@ -1769,9 +1769,9 @@ describe('WASMTreeSitterLanguageMode', () => {
           });
           buffer.setLanguageMode(languageMode);
           await languageMode.ready;
-          // Not `atTransactionEnd`: the edit's transaction is subsumed into the
-          // initial update, which isn't a transaction, so that promise stays
-          // pending until the next edit. `ready` covers the whole job.
+          // The edit's transaction was adopted by the initial update; it must
+          // still settle, without waiting for another edit.
+          await languageMode.atTransactionEnd();
 
           // One full pass is three windows; the abandoned pass adds at least
           // one more.
