@@ -4184,8 +4184,14 @@ class LanguageLayer {
 
     // We won't touch _all_ injections, but we will touch any injection that
     // could possibly have been affected by this layer's update.
-    let existingInjectionMarkers = Array.from(this.childLayerMarkers)
-      .filter(m => m.getRange().intersectsWith(range));
+    //
+    // Ask the marker index rather than scanning all of our child markers; on
+    // a buffer with thousands of injections, a full scan on every keystroke
+    // adds up. The marker layer holds markers for every depth, so keep only
+    // our own.
+    let existingInjectionMarkers = this.languageMode.injectionsMarkerLayer
+      .findMarkers({ intersectsRange: range })
+      .filter(m => this.childLayerMarkers.has(m));
 
     if (existingInjectionMarkers.length > 0) {
       // Enlarge our range to contain all of the injection zones in the
@@ -4218,8 +4224,9 @@ class LanguageLayer {
     //
     // This time, though, we check for containment rather than intersection
     // so that we don't have to enlarge the range again.
-    existingInjectionMarkers = Array.from(this.childLayerMarkers)
-      .filter(m => range.containsRange(m.getRange()));
+    existingInjectionMarkers = this.languageMode.injectionsMarkerLayer
+      .findMarkers({ containedInRange: range })
+      .filter(m => this.childLayerMarkers.has(m));
     existingInjectionMarkers.sort((a, b) => a.compare(b));
 
     let rangeRows = Math.min(range.end.row, this.buffer.getLastRow()) - range.start.row;
