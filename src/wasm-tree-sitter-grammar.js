@@ -596,10 +596,11 @@ module.exports = class WASMTreeSitterGrammar {
   //     pattern must capture the candidate node as `@injection`; that node is
   //     what gets passed to `language` and `content`. Other captures may be
   //     used for predicates. Only built-in predicates (`#eq?`, `#match?`,
-  //     `#any-of?`, and their negations) are supported. Filtering happens
-  //     natively, so this can greatly reduce the work done for common node
-  //     types like `call_expression`. If the query is invalid, a warning is
-  //     logged and `type` is used instead.
+  //     `#any-of?`, and their negations) are supported. This is strongly
+  //     recommended if your `language` or `content` callback does further
+  //     winnowing; it's much faster to do that work on the native side when it
+  //     can be expressed as a Tree-sitter query. If the query is invalid, a
+  //     warning is logged and `type` is used instead.
   //
   addInjectionPoint(injectionPoint) {
     let { type } = injectionPoint;

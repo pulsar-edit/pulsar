@@ -1,6 +1,9 @@
 exports.activate = function () {
   if (!atom.grammars.addInjectionPoint) return;
 
+  // Detect "html`<div></div>`" and the like. Tagged template literals will
+  // inject the appropriate grammar when the name of the tag matches a
+  // grammar identifier.
   atom.grammars.addInjectionPoint('source.js', {
     type: 'call_expression',
     query: `
@@ -31,6 +34,8 @@ exports.activate = function () {
     }
   });
 
+  // Detect `foo.innerHTML = "<div>…</div>"` and inject the HTML grammar into
+  // the assigned string.
   atom.grammars.addInjectionPoint('source.js', {
     type: 'assignment_expression',
     query: `
@@ -68,6 +73,7 @@ exports.activate = function () {
     languageScope: null
   });
 
+  // Detect comments that begin with `/**` and inject the JSDoc grammar.
   atom.grammars.addInjectionPoint('source.js', {
     type: 'comment',
     query: String.raw`((comment) @injection (#match? @injection "^/\\*\\*"))`,

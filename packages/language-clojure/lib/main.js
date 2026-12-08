@@ -1,12 +1,12 @@
 const path = require('path');
 
-exports.activate = function() {
+exports.activate = function () {
   if (!atom.grammars.addInjectionPoint) return;
 
   const notDisChild = (node) => {
     let parent = node.parent
-    while(parent) {
-      if(parent.type === 'dis_expr') return null
+    while (parent) {
+      if (parent.type === 'dis_expr') return null
       parent = parent.parent
     }
     return node
@@ -36,16 +36,20 @@ exports.activate = function() {
 
   atom.grammars.addInjectionPoint('source.clojure', {
     type: 'list_lit',
+    query: `
+      ((list_lit . (sym_lit) @_tag . (str_lit)) @injection
+        (#any-of? @_tag "js*" "cpp/raw"))
+    `,
     language(node) {
       const childText = node.children[1].text;
-      if(childText === 'js*') {
+      if (childText === 'js*') {
         return 'javascript'
-      } else if(childText === 'cpp/raw') {
+      } else if (childText === 'cpp/raw') {
         return 'cpp'
       }
     },
     content(node) {
-      if(node.children[2].type === 'str_lit') {
+      if (node.children[2].type === 'str_lit') {
         return node.children[2].children[1];
       }
     },

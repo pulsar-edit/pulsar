@@ -1,6 +1,8 @@
 exports.activate = function () {
+  // Detect comments that begin with `/**` and inject the JSDoc grammar.
   for (const scopeName of ['source.ts', 'source.tsx', 'source.flow']) {
     atom.grammars.addInjectionPoint(scopeName, {
+      query: String.raw`((comment) @injection (#match? @injection "^/\\*\\*"))`,
       type: 'comment',
       language(comment) {
         if (comment.text.startsWith('/**')) return 'jsdoc';
@@ -12,8 +14,16 @@ exports.activate = function () {
       // coverShallowerScopes: true
     });
 
+    // Detect "html`<div></div>`" and the like. Tagged template literals will
+    // inject the appropriate grammar when the name of the tag matches a
+    // grammar identifier.
     atom.grammars.addInjectionPoint(scopeName, {
       type: 'call_expression',
+      query: `
+        (call_expression
+          function: [(identifier) (member_expression)]
+          arguments: (template_string)) @injection
+      `,
 
       language(callExpression) {
         const { firstChild } = callExpression;
@@ -35,9 +45,16 @@ exports.activate = function () {
       }
     });
 
+    // Detect `foo.innerHTML = "<div>…</div>"` and inject the HTML grammar into
+    // the assigned string.
     atom.grammars.addInjectionPoint(scopeName, {
       type: 'assignment_expression',
-
+      query: `
+        ((assignment_expression
+          left: (member_expression property: (property_identifier) @_prop)
+          right: (template_string)) @injection
+          (#eq? @_prop "innerHTML"))
+      `,
       language(callExpression) {
         const { firstChild } = callExpression;
         if (firstChild.type === 'member_expression') {
@@ -55,6 +72,7 @@ exports.activate = function () {
       }
     });
 
+    // Detect regular expression literals and inject the regex grammar.
     atom.grammars.addInjectionPoint(scopeName, {
       type: 'regex_pattern',
       language() {
