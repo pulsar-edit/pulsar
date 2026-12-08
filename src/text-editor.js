@@ -1605,10 +1605,24 @@ module.exports = class TextEditor {
 
   // Essential: Returns a {Number} representing the number of screen lines in the
   // editor. This accounts for folds.
+  //
+  // This method can be costly to call soon after buffer load because it blocks
+  // the UI while the buffer indexes every screen line row. Prefer calling
+  // {::getApproximateScreenLineCount} when an approximate answer will do.
   getScreenLineCount() {
     return this.displayLayer.getScreenLineCount();
   }
 
+  // Public: Returns a {Number} estimating the number of screen lines in the
+  // editor.
+  //
+  // The editor indexes screen lines in the background after a buffer loads.
+  // Until that finishes, {::getScreenLineCount} must index every remaining row
+  // before it can answer, which can block the UI for a long time on a large
+  // buffer. This method extrapolates a screen line count from the rows indexed
+  // so far. Once indexing is complete, its answer is exact.
+  //
+  // Prefer it whenever an approximate answer will do.
   getApproximateScreenLineCount() {
     return this.displayLayer.getApproximateScreenLineCount();
   }
