@@ -319,6 +319,9 @@ class WASMTreeSitterLanguageMode {
 
   destroy() {
     this.destroyed = true;
+    // A destroyed language mode will never finish another transaction, so
+    // release anyone waiting on the current one.
+    this.resolveNextTransactionPromise();
     // Clear the memory we used to hold the buffer text, but keep this a string
     // in case something tries to call string methods on it.
     this.cachedCurrentBufferText = '';
