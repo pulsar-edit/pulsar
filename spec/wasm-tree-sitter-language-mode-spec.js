@@ -4594,7 +4594,6 @@ describe('WASMTreeSitterLanguageMode', () => {
 
       editor.undo();
       editor.undo();
-      editor.undo();
 
       expect(buffer.getText()).toEqual(originalText);
     });
@@ -5343,28 +5342,166 @@ describe('WASMTreeSitterLanguageMode', () => {
 
   });
 
+  describe('reading buffer text for parsing', () => {
+    beforeEach(() => {
+      jasmine.useRealClock();
+    });
+
+    async function loadLanguageMode(text, options = {}) {
+      const grammar = new WASMTreeSitterGrammar(atom.grammars, jsGrammarPath, jsConfig);
+      buffer.setText(text);
+      const languageMode = new WASMTreeSitterLanguageMode({ buffer, grammar, ...options });
+      buffer.setLanguageMode(languageMode);
+      await languageMode.ready;
+      return languageMode;
+    }
+
+    it("doesn't copy the whole buffer when the buffer changes", async () => {
+      const languageMode = await loadLanguageMode('let x = 1;\n'.repeat(100));
+      spyOn(buffer, 'getText').and.callThrough();
+
+      buffer.insert([0, 0], 'let y = 2;\n');
+      await languageMode.atTransactionEnd();
+      buffer.setTextInRange([[5, 4], [5, 5]], 'z');
+      await languageMode.atTransactionEnd();
+
+      expect(buffer.getText).not.toHaveBeenCalled();
+    });
+
+    it('reads correctly when a chunk boundary falls between a CR and LF', async () => {
+      // The parse callback returns 1,024 characters at a time. Put the `\r`
+      // of a line ending at index 1023, so that the next read starts on the
+      // `\n` — an index that no `Point` can represent.
+      let firstLine = 'let a = "' + 'x'.repeat(1012) + '";';
+      expect(firstLine.length).toBe(1023);
+      let text = `${firstLine}\r\nlet b = 1;\r\n`;
+      const languageMode = await loadLanguageMode(text);
+
+      let { rootNode } = languageMode.rootLanguageLayer.tree;
+      expect(rootNode.hasError).toBe(false);
+      expect(rootNode.namedChildren.map(n => n.startIndex)).toEqual([0, 1025]);
+      // Reads after the parse go to the live buffer by index, too.
+      expect(rootNode.text).toBe(buffer.getText());
+    });
+
+    it('reads current text from a cached window, discarding it on every change', async () => {
+      // Longer than one 64K window, so reads past it need a second fetch.
+      let lines = [];
+      for (let i = 0; i < 10000; i++) { lines.push(`let v${i} = ${i};`); }
+      let text = lines.join('\n');
+      expect(text.length).toBeGreaterThan(2 * 64 * 1024);
+      const languageMode = await loadLanguageMode(text);
+
+      // Reads anywhere match the buffer, including past the first window.
+      for (let index of [0, 5000, 64 * 1024 - 10, 64 * 1024 + 7, text.length - 5]) {
+        let chunk = languageMode.readCurrentText(index);
+        expect(chunk.length).toBeGreaterThan(0);
+        expect(chunk).toBe(text.slice(index, index + chunk.length));
+      }
+      expect(languageMode.readCurrentText(text.length)).toBe('');
+
+      // Fill the window, then edit inside it; the next read must see the edit.
+      languageMode.readCurrentText(0);
+      buffer.setTextInRange([[0, 0], [0, 3]], 'const');
+      expect(languageMode.readCurrentText(0).startsWith('const v0 = 0;')).toBe(true);
+
+      // And so must `node.text`, which reads through the same path.
+      await languageMode.atTransactionEnd();
+      let { rootNode } = languageMode.rootLanguageLayer.tree;
+      expect(rootNode.firstChild.text).toBe('const v0 = 0;');
+      expect(rootNode.text).toBe(buffer.getText());
+    });
+
+    it("doesn't start a parse once the language mode is destroyed", async () => {
+      // A layer's first update waits for its language to load, so its parse
+      // can begin after the language mode and buffer are gone.
+      const languageMode = await loadLanguageMode('let x = 1;');
+      let language = languageMode.rootLanguageLayer.grammar.getLanguageSync();
+      buffer.destroy();
+
+      let result;
+      expect(() => {
+        result = languageMode.parseAsync(language, null, undefined);
+      }).not.toThrow();
+      expect(await result).toBeNull();
+    });
+
+    it('parses the text as it was when an async parse began', async () => {
+      const languageMode = await loadLanguageMode('let x = 1;\n'.repeat(20000), {
+        syncTimeoutMicros: 10
+      });
+      let parseSpy = spyOn(languageMode, 'parseAsync').and.callThrough();
+
+      buffer.setTextInRange([[0, 0], [0, 0]], 'const y = 2;\n');
+      // If the reparse finished synchronously, this spec proves nothing.
+      expect(parseSpy.calls.mostRecent().returnValue.then).toBeDefined();
+      expect(buffer.getTextSnapshotCount()).toBe(1);
+
+      // Edit again while that parse is still running.
+      buffer.setTextInRange([[1, 0], [1, 0]], 'const z = 3;\n');
+      await languageMode.atTransactionEnd();
+      await languageMode.atTransactionEnd();
+
+      // Every snapshot was released when its parse finished.
+      expect(buffer.getTextSnapshotCount()).toBe(0);
+
+      // The incrementally updated tree matches a fresh parse of the final text.
+      let freshBuffer = new TextBuffer({ text: buffer.getText() });
+      let freshMode = await (async () => {
+        const grammar = new WASMTreeSitterGrammar(atom.grammars, jsGrammarPath, jsConfig);
+        const mode = new WASMTreeSitterLanguageMode({ buffer: freshBuffer, grammar });
+        freshBuffer.setLanguageMode(mode);
+        await mode.ready;
+        return mode;
+      })();
+      let tree = languageMode.rootLanguageLayer.tree;
+      expect(tree.rootNode.hasError).toBe(false);
+      expect(tree.rootNode.toString()).toBe(freshMode.rootLanguageLayer.tree.rootNode.toString());
+      freshMode.destroy();
+      freshBuffer.destroy();
+    });
+  });
+
   describe('.destroy', () => {
     beforeEach(() => {
       jasmine.useRealClock();
     });
 
-    it('releases the buffer text, emitter, layers, and parsers', async () => {
+    it('releases the emitter, layers, and parsers', async () => {
       const grammar = new WASMTreeSitterGrammar(atom.grammars, jsGrammarPath, jsConfig);
       buffer.setText('let x = 1;');
       const languageMode = new WASMTreeSitterLanguageMode({ buffer, grammar });
       buffer.setLanguageMode(languageMode);
       await languageMode.ready;
 
-      expect(languageMode.cachedCurrentBufferText).toBe('let x = 1;');
       let layer = languageMode.rootLanguageLayer;
 
       buffer.setLanguageMode(null);
 
-      expect(languageMode.cachedCurrentBufferText).toBe('');
       expect(languageMode.emitter.disposed).toBe(true);
       expect(languageMode.parsersByLanguage.size).toBe(0);
       expect(layer.destroyed).toBe(true);
       expect(layer.tree).toBeNull();
+    });
+
+    it('settles a pending transaction when destroyed mid-update', async () => {
+      const grammar = new WASMTreeSitterGrammar(atom.grammars, jsGrammarPath, jsConfig);
+      buffer.setText('let x = 1;');
+      const languageMode = new WASMTreeSitterLanguageMode({ buffer, grammar });
+      buffer.setLanguageMode(languageMode);
+      await languageMode.ready;
+
+      // The edit starts a transaction whose update finishes asynchronously;
+      // replace the language mode before it does.
+      buffer.setText('');
+      buffer.setLanguageMode(null);
+
+      // Callers holding on to the old language mode must not wait forever.
+      let outcome = await Promise.race([
+        languageMode.atTransactionEnd().then(() => 'settled'),
+        new Promise(resolve => setTimeout(() => resolve('pending'), 1000))
+      ]);
+      expect(outcome).toBe('settled');
     });
 
     it('cancels an in-progress async parse when the language mode is destroyed', async () => {

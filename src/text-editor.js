@@ -4471,10 +4471,13 @@ module.exports = class TextEditor {
       endColumn = this.lineTextForBufferRow(bufferRow).match(/^\s*/)[0].length;
     }
     const newIndentString = this.buildIndentString(newLevel);
-    return this.buffer.setTextInRange(
-      [[bufferRow, 0], [bufferRow, endColumn]],
-      newIndentString
-    );
+    let range = [[bufferRow, 0], [bufferRow, endColumn]];
+    // Rewriting identical whitespace is still a full buffer change (markers,
+    // events, reparse, undo history), so skip it.
+    if (this.buffer.getTextInRange(range) === newIndentString) {
+      return Range.fromObject(range);
+    }
+    return this.buffer.setTextInRange(range, newIndentString);
   }
 
   // Extended: Indent rows intersecting selections by one level.
