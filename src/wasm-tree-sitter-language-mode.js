@@ -31,10 +31,14 @@ const PARSERS_IN_USE = new Set();
 // used as the window size when scanning forward for a `@fold.end`.
 const FOLD_CACHE_CHUNK_ROWS = 256;
 
-// Injection candidates for ranges taller than this are gathered in windows of
-// this many rows, yielding to the event loop in between, so that a
-// whole-buffer injections query doesn't lock up the UI.
-const INJECTION_BATCH_ROWS = 20000;
+// Injection candidates for ranges longer than this many characters are
+// gathered in windows of this many characters, yielding to the event loop in
+// between, so that a whole-buffer injections query doesn't lock up the UI.
+//
+// We count characters rather than rows because a query's cost tracks how much
+// of the tree it covers. A minified file has few rows but many nodes; a file
+// with no newlines has just one row.
+const INJECTION_BATCH_CHARS = 512 * 1024;
 
 // The most characters we hand to Tree-sitter per call of a parse callback.
 // The parser asks for more text whenever it runs off the end of a chunk, so
@@ -226,6 +230,11 @@ class WASMTreeSitterLanguageMode {
 
     this.injectionsMarkerLayer = buffer.addMarkerLayer();
 
+    // Holds the ranges of in-progress and abandoned batched injection passes
+    // (see `LanguageLayer#_gatherInjectionCandidatesInBatches`), so that those
+    // ranges move with edits.
+    this.pendingInjectionsMarkerLayer = buffer.addMarkerLayer();
+
     this.rootScopeDescriptor = new ScopeDescriptor({
       scopes: [grammar.scopeName]
     });
@@ -325,6 +334,7 @@ class WASMTreeSitterLanguageMode {
       }
     }
     this.injectionsMarkerLayer?.destroy();
+    this.pendingInjectionsMarkerLayer?.destroy();
     this.rootLanguageLayer = null;
     this.subscriptions?.dispose();
     this.emitter.dispose();
@@ -3143,6 +3153,8 @@ class LanguageLayer {
     }
 
     this.marker?.destroy();
+    this.pendingInjectionMarker?.destroy();
+    this.pendingInjectionMarker = null;
     this.currentRangesLayer?.destroy();
     this.foldResolver?.reset();
     this.scopeResolver?.destroy();
@@ -3942,11 +3954,13 @@ class LanguageLayer {
     // A previous batched injection pass may have been abandoned partway
     // because the tree changed; finish its work now.
     let injectionRange = affectedRange;
-    if (this.pendingInjectionRange) {
+    if (this.pendingInjectionMarker) {
+      let pendingRange = this.pendingInjectionMarker.getRange();
+      this.pendingInjectionMarker.destroy();
+      this.pendingInjectionMarker = null;
       injectionRange = injectionRange ?
-        injectionRange.union(this.pendingInjectionRange) :
-        this.pendingInjectionRange;
-      this.pendingInjectionRange = null;
+        injectionRange.union(pendingRange) :
+        pendingRange;
     }
 
     if (injectionRange) {
@@ -4229,8 +4243,10 @@ class LanguageLayer {
       .filter(m => this.childLayerMarkers.has(m));
     existingInjectionMarkers.sort((a, b) => a.compare(b));
 
-    let rangeRows = Math.min(range.end.row, this.buffer.getLastRow()) - range.start.row;
-    if (rangeRows > INJECTION_BATCH_ROWS) {
+    let rangeEnd = Point.min(range.end, this.buffer.getEndPosition());
+    let rangeChars = this.buffer.characterIndexForPosition(rangeEnd) -
+      this.buffer.characterIndexForPosition(range.start);
+    if (rangeChars > INJECTION_BATCH_CHARS) {
       return this._gatherInjectionCandidatesInBatches(range).then(candidates => {
         // `null` means the tree changed while we were gathering; the range
         // has been queued for the next update.
@@ -4492,43 +4508,78 @@ class LanguageLayer {
   }
 
   // Like `_injectionCandidatesForRange`, but queries in windows of
-  // `INJECTION_BATCH_ROWS` rows and yields to the event loop in between.
+  // `INJECTION_BATCH_CHARS` characters and yields to the event loop in
+  // between.
+  //
+  // Windows may end anywhere, even mid-line or mid-node. A node that crosses a
+  // boundary is found in both windows (a query matches any pattern whose root
+  // node intersects its range), and `seen` drops the repeat.
   //
   // Resolves with all candidates, in buffer order — or with `null` if the
   // tree was edited, replaced, or destroyed mid-gather, in which case the
-  // range is queued in `pendingInjectionRange` for the next update.
+  // range is queued in `pendingInjectionMarker` for the next update.
   async _gatherInjectionCandidatesInBatches(range) {
-    let tree = this.tree;
-    let end = Point.min(range.end, this.buffer.getEndPosition());
+    let { buffer, tree } = this;
+    let end = Point.min(range.end, buffer.getEndPosition());
+    let endIndex = buffer.characterIndexForPosition(end);
     let seen = new Map();
     let results = [];
     let windowStart = Point.fromObject(range.start);
+    let windowStartIndex = buffer.characterIndexForPosition(windowStart);
 
-    while (windowStart.isLessThan(end)) {
-      let windowEnd = Point.min(new Point(windowStart.row + INJECTION_BATCH_ROWS, 0), end);
-      let candidates = this._injectionCandidatesForRange(
-        new Range(windowStart, windowEnd), seen
-      );
-      for (let candidate of candidates) {
-        results.push(candidate);
-      }
-      windowStart = windowEnd;
-      if (!windowStart.isLessThan(end)) break;
+    // If an edit interrupts us, it happens during a yield, after which `range`
+    // is stale. Mark the range now so that it moves with any such edit.
+    let rangeMarker = this.languageMode.pendingInjectionsMarkerLayer.markRange(
+      new Range(range.start, end),
+      { invalidate: 'never' }
+    );
 
-      await new Promise(resolve => setImmediate(resolve));
-
-      // Buffer edits call `tree.edit` on this same tree, so identity alone
-      // isn't enough; `hasChanges` catches in-place edits.
-      if (this.destroyed || this.tree !== tree || tree.rootNode.hasChanges) {
-        if (!this.destroyed) {
-          this.pendingInjectionRange = this.pendingInjectionRange ?
-            this.pendingInjectionRange.union(range) :
-            range;
+    try {
+      while (windowStartIndex < endIndex) {
+        // An index between a `\r` and `\n` has no `Point`; this clips it back
+        // to the `\r`. That's harmless: the next window starts at the same
+        // point, so the windows still tile the range.
+        let windowEnd = buffer.positionForCharacterIndex(
+          Math.min(windowStartIndex + INJECTION_BATCH_CHARS, endIndex)
+        );
+        let candidates = this._injectionCandidatesForRange(
+          new Range(windowStart, windowEnd), seen
+        );
+        for (let candidate of candidates) {
+          results.push(candidate);
         }
-        return null;
+        windowStart = windowEnd;
+        windowStartIndex = buffer.characterIndexForPosition(windowEnd);
+        if (windowStartIndex >= endIndex) break;
+
+        await new Promise(resolve => setImmediate(resolve));
+
+        // Buffer edits call `tree.edit` on this same tree, so identity alone
+        // isn't enough; `hasChanges` catches in-place edits.
+        if (this.destroyed || this.tree !== tree || tree.rootNode.hasChanges) {
+          if (!this.destroyed) {
+            this._deferInjectionMarker(rangeMarker);
+            rangeMarker = null;
+          }
+          return null;
+        }
       }
+      return results;
+    } finally {
+      rangeMarker?.destroy();
     }
-    return results;
+  }
+
+  // Queue a marked range for the next update's injection pass, merging it
+  // with any range already queued.
+  _deferInjectionMarker(marker) {
+    let pending = this.pendingInjectionMarker;
+    if (pending) {
+      let union = pending.getRange().union(marker.getRange());
+      pending.destroy();
+      marker.setRange(union);
+    }
+    this.pendingInjectionMarker = marker;
   }
 
   _treeEditForBufferChange(start, oldEnd, newEnd, oldText, newText) {
