@@ -2778,6 +2778,220 @@ describe('WASMTreeSitterLanguageMode', () => {
         `
       );
     });
+
+    it('invalidates the fold cache for every row a range touches', async () => {
+      const grammar = new WASMTreeSitterGrammar(atom.grammars, jsGrammarPath, jsConfig);
+      buffer.setText('a\nb\nc\nd\ne\nf\n');
+
+      const languageMode = new WASMTreeSitterLanguageMode({ grammar, buffer });
+      buffer.setLanguageMode(languageMode);
+      await languageMode.ready;
+
+      function invalidatedRowsFor(range) {
+        languageMode.isFoldableCache = [false, false, false, false, false, false];
+        languageMode.emitFoldUpdate(range);
+        let rows = [];
+        languageMode.isFoldableCache.forEach((value, row) => {
+          if (value === undefined) { rows.push(row); }
+        });
+        return rows;
+      }
+
+      // Ends partway through a row.
+      expect(invalidatedRowsFor(new TextBuffer.Range([1, 0], [3, 1]))).toEqual([1, 2, 3]);
+      // Starts and ends on the same row.
+      expect(invalidatedRowsFor(new TextBuffer.Range([2, 0], [2, 1]))).toEqual([2]);
+      // Ends at the very start of a row, so it doesn't touch that row.
+      expect(invalidatedRowsFor(new TextBuffer.Range([1, 0], [3, 0]))).toEqual([1, 2]);
+    });
+
+    // `isFoldableAtRow` fills its cache in chunks of 256 buffer rows, and
+    // divided folds look for their `@fold.end` in windows of 256 rows.
+    describe('when the buffer spans more than one fold cache chunk', () => {
+      function lines(count, makeLine) {
+        return Array.from({ length: count }, (_, i) => makeLine(i));
+      }
+
+      function foldableRowsBetween(languageMode, startRow, endRow) {
+        let rows = [];
+        for (let row = startRow; row < endRow; row++) {
+          if (languageMode.isFoldableAtRow(row)) { rows.push(row); }
+        }
+        return rows;
+      }
+
+      it('finds the fold containing a point by looking up a chunk at a time', async () => {
+        const grammar = new WASMTreeSitterGrammar(atom.grammars, jsGrammarPath, jsConfig);
+
+        await grammar.setQueryForTest('foldsQuery', `
+          (statement_block) @fold
+        `);
+
+        // An outer fold from row 10 to row 600, in the first and third chunks,
+        // with an inner fold on rows 300–302 in the second chunk.
+        buffer.setText([
+          ...lines(10, i => `// ${i}`),
+          'function a () {',
+          ...lines(289, () => '  b();'),
+          '  if (c) {',
+          '    d();',
+          '  }',
+          ...lines(297, () => '  b();'),
+          '}',
+          ''
+        ].join('\n'));
+
+        const languageMode = new WASMTreeSitterLanguageMode({ grammar, buffer });
+        buffer.setLanguageMode(languageMode);
+        await languageMode.ready;
+        expect(buffer.lineForRow(300)).toBe('  if (c) {');
+        expect(buffer.lineForRow(600)).toBe('}');
+
+        // Walking back from row 500 to row 10 takes one query for each of the
+        // two chunks involved.
+        const resolver = languageMode.rootLanguageLayer.foldResolver;
+        resolver.reset();
+        languageMode.isFoldableCache = [];
+        spyOn(resolver, 'buildBoundaries').and.callThrough();
+        const outerFold = languageMode.getFoldableRangeContainingPoint([500, 2]);
+        expect(resolver.buildBoundaries.calls.count()).toBe(2);
+
+        expect(outerFold).toEqual(languageMode.getFoldRangeForRow(10));
+        const innerFold = languageMode.getFoldRangeForRow(300);
+        expect(languageMode.getFoldableRangeContainingPoint([301, 4])).toEqual(innerFold);
+
+        // The fold on a point's own row contains the point only when the point
+        // is at the end of that row.
+        expect(languageMode.getFoldableRangeContainingPoint([300, 10])).toEqual(innerFold);
+        expect(languageMode.getFoldableRangeContainingPoint([300, 2])).toEqual(outerFold);
+
+        expect(languageMode.getFoldableRangeContainingPoint([5, 0])).toBe(null);
+      });
+
+      it('reports foldability on both sides of a chunk boundary', async () => {
+        const grammar = new WASMTreeSitterGrammar(atom.grammars, jsGrammarPath, jsConfig);
+
+        await grammar.setQueryForTest('foldsQuery', `
+          (statement_block) @fold
+        `);
+
+        // The outer fold starts on row 255 (the last row of the first chunk)
+        // and the inner fold starts on row 256 (the first row of the second).
+        buffer.setText([
+          ...lines(255, i => `// ${i}`),
+          'function a () {',
+          '  if (b) {',
+          '    c();',
+          '  }',
+          '}',
+          ''
+        ].join('\n'));
+
+        const languageMode = new WASMTreeSitterLanguageMode({ grammar, buffer });
+        buffer.setLanguageMode(languageMode);
+        await languageMode.ready;
+        languageMode.isFoldableCache = [];
+
+        expect(foldableRowsBetween(languageMode, 0, 262)).toEqual([255, 256]);
+
+        // Push both folds into the second chunk.
+        buffer.insert([0, 0], '// new\n');
+        await languageMode.atTransactionEnd();
+
+        expect(foldableRowsBetween(languageMode, 0, 262)).toEqual([256, 257]);
+
+        languageMode.isFoldableCache = [];
+        expect(foldableRowsBetween(languageMode, 0, 262)).toEqual([256, 257]);
+      });
+
+      it('finds a @fold.end several windows away, even when nested folds straddle a window boundary', async () => {
+        const grammar = new WASMTreeSitterGrammar(atom.grammars, cGrammarPath, cConfig);
+
+        await grammar.setQueryForTest('foldsQuery', `
+          "#ifdef" @fold.start
+          "#endif" @fold.end
+        `);
+
+        // The outer `#ifdef` on row 0 matches the `#endif` on row 600, three
+        // windows away. The inner pair starts in the first window and ends on
+        // row 256 — the first row of the second window and of the second
+        // chunk.
+        buffer.setText([
+          '#ifdef A',
+          ...lines(249, i => `int a${i};`),
+          '#ifdef B',
+          ...lines(5, i => `int b${i};`),
+          '#endif',
+          ...lines(343, i => `int c${i};`),
+          '#endif',
+          ''
+        ].join('\n'));
+
+        const languageMode = new WASMTreeSitterLanguageMode({ grammar, buffer });
+        buffer.setLanguageMode(languageMode);
+        await languageMode.ready;
+        expect(buffer.lineForRow(250)).toBe('#ifdef B');
+        expect(buffer.lineForRow(256)).toBe('#endif');
+        expect(buffer.lineForRow(600)).toBe('#endif');
+
+        languageMode.isFoldableCache = [];
+        expect(foldableRowsBetween(languageMode, 0, 601)).toEqual([0, 250]);
+
+        // A `@fold.end` at the start of a line ends the fold at the end of the
+        // previous line.
+        expect(languageMode.getFoldRangeForRow(0).end.row).toBe(599);
+        expect(languageMode.getFoldRangeForRow(250).end.row).toBe(255);
+      });
+
+      it('reports foldability from injection layers outside of the first chunk', async () => {
+        jasmine.useRealClock();
+        const htmlGrammar = new WASMTreeSitterGrammar(
+          atom.grammars,
+          htmlGrammarPath,
+          htmlConfig
+        );
+
+        await htmlGrammar.setQueryForTest('foldsQuery', `
+          (element) @fold
+        `);
+
+        const jsGrammar = new WASMTreeSitterGrammar(atom.grammars, jsGrammarPath, jsConfig);
+
+        await jsGrammar.setQueryForTest('foldsQuery', `
+          (statement_block) @fold
+        `);
+
+        jsGrammar.addInjectionPoint(HTML_TEMPLATE_LITERAL_INJECTION_POINT);
+
+        atom.grammars.addGrammar(htmlGrammar);
+
+        // Only the HTML layer has a fold on row 301; only the JS layer has a
+        // fold on row 304.
+        buffer.setText([
+          ...lines(300, i => `// ${i}`),
+          'a = html`',
+          '  <div>',
+          '  </div>',
+          '`;',
+          'function b () {',
+          '}',
+          ''
+        ].join('\n'));
+
+        const languageMode = new WASMTreeSitterLanguageMode({
+          grammar: jsGrammar,
+          buffer,
+          config: atom.config,
+          grammars: atom.grammars
+        });
+
+        buffer.setLanguageMode(languageMode);
+        await languageMode.ready;
+        languageMode.isFoldableCache = [];
+
+        expect(foldableRowsBetween(languageMode, 256, 307)).toEqual([301, 304]);
+      });
+    });
   });
 
   describe('HighlightIterator::seek(start, end)', () => {

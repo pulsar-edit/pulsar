@@ -25,6 +25,12 @@ const REPARSE_BUDGET_PER_TRANSACTION_MILLIS = 10
 const PARSE_JOB_LIMIT_MICROS = 3000;
 const PARSERS_IN_USE = new Set();
 
+// When we need to know whether a row is foldable and the answer isn't cached,
+// we run a single `folds.scm` query over the chunk of this many buffer rows
+// that contains it, then cache the answer for every row in the chunk. Also
+// used as the window size when scanning forward for a `@fold.end`.
+const FOLD_CACHE_CHUNK_ROWS = 256;
+
 const FUNCTION_TRUE = () => true;
 
 function last(array) {
@@ -412,14 +418,6 @@ class WASMTreeSitterLanguageMode {
         this.lastTransactionAutoIndentRequests = this.autoIndentRequests;
       }
 
-      // The editor is going to ask if a number of on-screen lines are now
-      // foldable. This would ordinarly trigger a number of `folds.scm` queries
-      // — one per line. But since we know they're coming, we can run a single
-      // capture query over the whole range.
-      for (let { newRange } of changes) {
-        this.prefillFoldCache(newRange);
-      }
-
       let allLayers = this.getAllInjectionLayers();
       for (let layer of allLayers) {
         // Either the tree got re-parsed — and it's now up-to-date — or it
@@ -455,11 +453,12 @@ class WASMTreeSitterLanguageMode {
   // without affecting syntax highlighting.
   emitFoldUpdate(range) {
     const startRow = range.start.row;
-    const endRow = range.end.row;
-    for (let row = startRow; row < endRow; row++) {
-      this.isFoldableCache[row] = undefined;
+    // The range's last row is touched unless the range ends at its very start.
+    let endRow = range.end.column === 0 ? range.end.row : range.end.row + 1;
+    endRow = Math.min(endRow, this.isFoldableCache.length);
+    if (endRow > startRow) {
+      this.isFoldableCache.fill(undefined, startRow, endRow);
     }
-    this.prefillFoldCache(range);
   }
 
   emitRangeUpdate(range) {
@@ -540,21 +539,6 @@ class WASMTreeSitterLanguageMode {
   // details of the legacy Tree-sitter system.
   parseCompletePromise() {
     return this.atTransactionEnd();
-  }
-
-  prefillFoldCache(range) {
-    this.rootLanguageLayer?.foldResolver?.prefillFoldCache(range);
-
-    let markers = this.injectionsMarkerLayer.findMarkers({
-      intersectsRange: range
-    });
-
-    for (let marker of markers) {
-      let { foldResolver } = marker.languageLayer;
-      if (!foldResolver) { continue; }
-      foldResolver.reset();
-      foldResolver.prefillFoldCache(range);
-    }
   }
 
   grammarForLanguageString(languageString) {
@@ -1130,17 +1114,38 @@ class WASMTreeSitterLanguageMode {
   /*
   Section - Folds
   */
+  // Returns the innermost fold range that contains `point`, or `null`.
+  //
+  // We find it by moving backwards from `point` until we find a row whose fold
+  // contains it. Rather than look up one row at a time, we look up a whole
+  // chunk of rows at a time — first the chunk containing `point`, then the
+  // chunk before it, and so on.
   getFoldableRangeContainingPoint(point) {
+    if (!this.tokenized) { return null; }
     point = this.buffer.clipPosition(point);
-    if (point.column >= this.buffer.lineLengthForRow(point.row)) {
-      let fold = this.getFoldRangeForRow(point.row);
-      if (fold) { return fold; }
-    }
+    let pointChunkIndex = Math.floor(point.row / FOLD_CACHE_CHUNK_ROWS);
 
-    // Move backwards until we find a fold range containing this row.
-    for (let row = point.row - 1; row >= 0; row--) {
-      let range = this.getFoldRangeForRow(row);
-      if (range && range.containsPoint(point)) { return range; }
+    for (let chunkIndex = pointChunkIndex; chunkIndex >= 0; chunkIndex--) {
+      if (this.foldChunkIsKnownToBeEmpty(chunkIndex)) { continue; }
+      let ranges = this.getFoldRangesForChunk(chunkIndex);
+      this.recordFoldabilityForChunk(chunkIndex, ranges);
+
+      let { startRow, endRow } = this.rowsForFoldChunk(chunkIndex);
+      let row = endRow - 1;
+      if (chunkIndex === pointChunkIndex) {
+        // A fold starts at the end of its row, so the fold on `point`'s own
+        // row contains `point` only when `point` is at the end of that row.
+        if (point.column >= this.buffer.lineLengthForRow(point.row)) {
+          let fold = ranges.get(point.row);
+          if (fold) { return fold; }
+        }
+        row = point.row - 1;
+      }
+
+      for (; row >= startRow; row--) {
+        let range = ranges.get(row);
+        if (range && range.containsPoint(point)) { return range; }
+      }
     }
 
     return null;
@@ -1225,18 +1230,108 @@ class WASMTreeSitterLanguageMode {
       return !!this.isFoldableCache[row];
     }
 
-    let range = this.getFoldRangeForRow(row);
+    // We can't know about folds until we're able to load the folds query, and
+    // we shouldn't cache anything until then.
+    if (!this.tokenized) { return false; }
 
-    // Don't bother to cache this result before we're able to load the folds
-    // query.
-    if (this.tokenized) {
-      // We can easily keep track of _if_ this row is foldable, even if edits
-      // to the buffer end up moving this row around. But we don't bother to
-      // cache the actual _range_ because it'd just get stale once the buffer
-      // is edited. Better to wait and look it up when it's needed.
-      this.isFoldableCache[row] = !!range;
+    // We can easily keep track of _if_ a row is foldable, even if edits to
+    // the buffer end up moving the row around. But we don't bother to cache
+    // the actual _range_ because it'd just get stale once the buffer is
+    // edited. Better to wait and look it up when it's needed.
+    this.fillFoldCacheForChunkContainingRow(row);
+    return !!this.isFoldableCache[row];
+  }
+
+  // The editor asks about rows in roughly sequential order as it renders the
+  // gutter, so one query per chunk saves us from running one query per row.
+  fillFoldCacheForChunkContainingRow(row) {
+    let chunkIndex = Math.floor(row / FOLD_CACHE_CHUNK_ROWS);
+    this.recordFoldabilityForChunk(
+      chunkIndex,
+      this.getFoldRangesForChunk(chunkIndex)
+    );
+  }
+
+  // Records in `isFoldableCache` whether each row in a chunk is foldable,
+  // given the chunk's fold ranges from `getFoldRangesForChunk`.
+  recordFoldabilityForChunk(chunkIndex, ranges) {
+    let { startRow, endRow } = this.rowsForFoldChunk(chunkIndex);
+    for (let row = startRow; row < endRow; row++) {
+      this.isFoldableCache[row] = ranges.has(row);
     }
-    return !!range;
+  }
+
+  // Whether `isFoldableCache` already says that no row in a chunk is
+  // foldable.
+  foldChunkIsKnownToBeEmpty(chunkIndex) {
+    let { startRow, endRow } = this.rowsForFoldChunk(chunkIndex);
+    for (let row = startRow; row < endRow; row++) {
+      if (this.isFoldableCache[row] !== false) { return false; }
+    }
+    return true;
+  }
+
+  // Returns the first row (inclusive) and last row (exclusive) of the chunk of
+  // `FOLD_CACHE_CHUNK_ROWS` buffer rows with the given index.
+  rowsForFoldChunk(chunkIndex) {
+    let startRow = chunkIndex * FOLD_CACHE_CHUNK_ROWS;
+    let endRow = Math.min(
+      startRow + FOLD_CACHE_CHUNK_ROWS,
+      this.buffer.getLastRow() + 1
+    );
+    return { startRow, endRow };
+  }
+
+  // Returns a {Map} from row number to fold range for every row in the given
+  // chunk that begins a fold. Runs one `folds.scm` query per language layer
+  // present in the chunk.
+  //
+  // Follows the same rules as `getFoldRangeForRow`: an injection layer gets a
+  // say on a row only if it's present at the end of that row, and when more
+  // than one layer has a fold on a row, the deepest layer wins.
+  getFoldRangesForChunk(chunkIndex) {
+    let { startRow, endRow } = this.rowsForFoldChunk(chunkIndex);
+    let start = new Point(startRow, 0);
+    let end = endRow > this.buffer.getLastRow() ?
+      this.buffer.getEndPosition() :
+      new Point(endRow, 0);
+
+    let result = this.rootLanguageLayer?.foldResolver?.getFoldRangesInRange(start, end) ??
+      new Map();
+
+    let rangesByLayer = new Map();
+    let markers = this.injectionsMarkerLayer.findMarkers({
+      intersectsRange: new Range(start, end)
+    });
+    for (let marker of markers) {
+      let layer = marker.languageLayer;
+      if (!layer?.foldResolver) { continue; }
+      let ranges = layer.foldResolver.getFoldRangesInRange(start, end);
+      if (ranges.size > 0) { rangesByLayer.set(layer, ranges); }
+    }
+
+    let injectedRows = new Set();
+    for (let ranges of rangesByLayer.values()) {
+      for (let row of ranges.keys()) { injectedRows.add(row); }
+    }
+
+    for (let row of injectedRows) {
+      let point = new Point(row, this.buffer.lineLengthForRow(row));
+      let leadingCandidate = null;
+      // Same order as in `getFoldRangeForRow`, so that ties between layers of
+      // equal depth go the same way.
+      for (let layer of this.injectionLayersAtPoint(point)) {
+        let candidateFold = rangesByLayer.get(layer)?.get(row);
+        if (!candidateFold) { continue; }
+        if (!leadingCandidate || layer.depth > leadingCandidate.depth) {
+          leadingCandidate = { fold: candidateFold, depth: layer.depth };
+        }
+      }
+      // Any injection layer is deeper than the root layer.
+      if (leadingCandidate) { result.set(row, leadingCandidate.fold); }
+    }
+
+    return result;
   }
 
   getFoldRangeForRow(row) {
@@ -1738,8 +1833,16 @@ class FoldResolver {
     this.buffer = buffer;
     this.layer = layer;
 
+    // The boundaries from the most recent `folds.scm` query made on behalf of
+    // a caller that wants to know about a specific range of rows.
     this.boundaries = null;
-    this.boundariesStartingPosition = null;
+    this.boundariesRange = null;
+
+    // The boundaries from the most recent window queried by
+    // `resolveRangeForDividedFold`. Kept separately so that scanning ahead
+    // for a `@fold.end` doesn't evict the boundaries above.
+    this.scanBoundaries = null;
+    this.scanBoundariesRange = null;
   }
 
   // Retrieve the first valid fold range for this row in this language layer —
@@ -1823,11 +1926,42 @@ class FoldResolver {
     return results;
   }
 
+  // Returns a {Map} from row number to fold range for each row within
+  // `start`–`end` (exclusive) that begins a valid fold in this language layer.
+  // As in `getFoldRangeForRow`, each row gets the first valid fold that starts
+  // on it. Uses one query for the whole range.
+  getFoldRangesInRange(start, end) {
+    let ranges = new Map();
+    if (!this.layer.tree || !this.layer.queries.foldsQuery) { return ranges; }
+    let tree = this.layer.getOrParseTree({ force: false });
+    let iterator = this.getOrCreateBoundariesIterator(tree.rootNode, start, end);
+
+    while (iterator?.key) {
+      if (comparePoints(iterator.key.position, end) >= 0) { break; }
+      let { row } = iterator.key.position;
+      if (!ranges.has(row)) {
+        let capture = iterator.value;
+        let range = null;
+        if (capture.name === 'fold') {
+          range = this.resolveRangeForSimpleFold(capture);
+        } else if (capture.name === 'fold.start') {
+          range = this.resolveRangeForDividedFold(capture);
+        }
+        if (this.isValidFold(range)) { ranges.set(row, range); }
+      }
+      iterator.next();
+    }
+
+    return ranges;
+  }
+
   // Invalidates the fold resolver's cached boundary data in response to a
   // change in the document.
   reset() {
     this.boundaries = null;
     this.boundariesRange = null;
+    this.scanBoundaries = null;
+    this.scanBoundariesRange = null;
   }
 
   canReuseBoundaries(start, end) {
@@ -1837,28 +1971,60 @@ class FoldResolver {
     );
   }
 
-  prefillFoldCache(range) {
-    if (!this.layer.tree || !this.layer.queries.foldsQuery) { return; }
-    this.getOrCreateBoundariesIterator(
-      this.layer.tree.rootNode,
-      range.start,
-      range.end
-    );
+  // Whether the captures in a cached red-black tree of boundaries are still
+  // fresh, judging by the first capture at or after `start`.
+  boundariesAreFresh(boundaries, start) {
+    let result = boundaries.ge(start);
+    // If this node still exists, we have a fresh tree. If not, these captures
+    // were executed against a tree that's no longer valid, so we can't inspect
+    // them, and we should proceed with a new folds query.
+    return !!result?.value?.node?.tree?.rootNode;
+  }
+
+  // Returns `{ boundaries, range }` for whichever cached red-black tree of
+  // boundaries is fresh and covers `point`, or `null` if neither does.
+  //
+  // `point` must fall _before_ the end of the returned range, so that a caller
+  // scanning forward from `point` is guaranteed to make progress.
+  findCachedBoundariesContaining(point) {
+    let candidates = [
+      [this.boundaries, this.boundariesRange],
+      [this.scanBoundaries, this.scanBoundariesRange]
+    ];
+    for (let [boundaries, range] of candidates) {
+      if (!range) { continue; }
+      if (comparePoints(range.start, point) > 0) { continue; }
+      if (comparePoints(point, range.end) >= 0) { continue; }
+      if (!this.boundariesAreFresh(boundaries, point)) { continue; }
+      return { boundaries, range };
+    }
+    return null;
   }
 
   getOrCreateBoundariesIterator(rootNode, start, end) {
     if (!this.layer.tree || !this.layer.queries.foldsQuery) { return null; }
-    if (this.canReuseBoundaries(start, end)) {
-      let result = this.boundaries.ge(start);
-      // Are the captures from this cached red-black-tree still fresh?
-      if (result?.value?.node?.tree?.rootNode) {
-        // If this node still exists, we have a fresh tree. If not, these
-        // captures were executed against a tree that's no longer valid, so we
-        // can't inspect them, and we should proceed with a new folds query.
-        return result;
-      }
+    return this.getBoundaries(rootNode, start, end).ge(start);
+  }
+
+  // Returns a red-black tree of fold boundaries covering `start`–`end`,
+  // reusing the cached tree if it covers that range and is still fresh.
+  getBoundaries(rootNode, start, end) {
+    if (
+      this.canReuseBoundaries(start, end) &&
+      this.boundariesAreFresh(this.boundaries, start)
+    ) {
+      return this.boundaries;
     }
 
+    let boundaries = this.buildBoundaries(rootNode, start, end);
+    this.boundaries = boundaries;
+    this.boundariesRange = new Range(start, end);
+    return boundaries;
+  }
+
+  // Runs a `folds.scm` query over `start`–`end` and returns its captures as a
+  // red-black tree of fold boundaries.
+  buildBoundaries(rootNode, start, end) {
     let scopeResolver = this.layer.scopeResolver;
     scopeResolver.reset();
 
@@ -1911,46 +2077,75 @@ class FoldResolver {
 
     scopeResolver.reset();
 
-    this.boundaries = boundaries;
-    this.boundariesRange = new Range(start, end);
-
-    return boundaries.ge(start);
+    return boundaries;
   }
 
-  // Given a `@fold.start` capture, queries the rest of the layer's extent to
-  // find a matching `@fold.end`.
+  // Given a `@fold.start` capture, scans forward through the layer's extent
+  // to find a matching `@fold.end`.
+  //
+  // We scan in windows and stop as soon as we find the match, which is usually
+  // close by. Where a cached set of boundaries covers the start of a window,
+  // we scan through it without a new query; this is the common case, since
+  // our caller is typically iterating through those same boundaries. Beyond
+  // that, we query windows of `FOLD_CACHE_CHUNK_ROWS` rows at a time rather
+  // than query the entire rest of the layer up front.
   resolveRangeForDividedFold(capture) {
     let { name } = capture;
     let key = this.keyForDividedFold(capture);
     if (name !== 'fold.start') { return null; }
 
     let extent = this.layer.getExtent();
-
-    let iterator = this.getOrCreateBoundariesIterator(
-      this.layer.tree.rootNode,
-      key.position,
-      extent.end
-    );
+    let rootNode = this.layer.tree.rootNode;
 
     let depth = 0;
     let matchedEndCapture = null;
+    let windowStart = Point.fromObject(key.position);
 
-    while (iterator.key && comparePoints(iterator.key.position, extent.end) <= 0) {
-      let { name, node } = iterator.value;
-      let isSelf = node.id === capture.node.id;
-      if (name === 'fold.end' && !isSelf) {
-        if (depth === 0) {
-          matchedEndCapture = iterator.value;
-          break;
-        } else {
-          depth--;
-        }
-      } else if (name === 'fold.start' && !isSelf) {
-        // A later `fold.start` has occurred, so the next `fold.end` will pair
-        // with it, not with ours.
-        depth++;
+    while (comparePoints(windowStart, extent.end) <= 0) {
+      let boundaries, windowEnd;
+      let cached = this.findCachedBoundariesContaining(windowStart);
+      if (cached) {
+        boundaries = cached.boundaries;
+        windowEnd = comparePoints(cached.range.end, extent.end) < 0 ?
+          cached.range.end :
+          extent.end;
+      } else {
+        let windowEndRow = windowStart.row + FOLD_CACHE_CHUNK_ROWS;
+        windowEnd = windowEndRow > extent.end.row ?
+          extent.end :
+          new Point(windowEndRow, 0);
+        boundaries = this.buildBoundaries(rootNode, windowStart, windowEnd);
+        this.scanBoundaries = boundaries;
+        this.scanBoundariesRange = new Range(windowStart, windowEnd);
       }
-      iterator.next();
+      let isLastWindow = comparePoints(windowEnd, extent.end) >= 0;
+
+      // Each capture is keyed by its start position, so it shows up only in
+      // the window where it starts. The last window includes its endpoint.
+      let iterator = boundaries.ge(windowStart);
+
+      while (iterator.key) {
+        let cmp = comparePoints(iterator.key.position, windowEnd);
+        if (cmp > 0 || (cmp === 0 && !isLastWindow)) { break; }
+        let { name, node } = iterator.value;
+        let isSelf = node.id === capture.node.id;
+        if (name === 'fold.end' && !isSelf) {
+          if (depth === 0) {
+            matchedEndCapture = iterator.value;
+            break;
+          } else {
+            depth--;
+          }
+        } else if (name === 'fold.start' && !isSelf) {
+          // A later `fold.start` has occurred, so the next `fold.end` will
+          // pair with it, not with ours.
+          depth++;
+        }
+        iterator.next();
+      }
+
+      if (matchedEndCapture || isLastWindow) { break; }
+      windowStart = windowEnd;
     }
 
     // There's no guarantee that a matching `@fold.end` will even appear, so if
