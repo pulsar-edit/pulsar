@@ -48,6 +48,12 @@ const INJECTION_BATCH_CHARS = 512 * 1024;
 // the lexer resets and discards most of the chunk.)
 const PARSE_CALLBACK_CHUNK_CHARS = 1024;
 
+// How much of the current buffer text `readCurrentText` fetches at a time.
+// Reads after a parse (e.g., `node.text` for query predicates) mostly move
+// forward through the buffer in small steps, so we fetch one window with a
+// single native call and answer most reads with a `slice`.
+const TEXT_WINDOW_CHARS = 64 * 1024;
+
 const FUNCTION_TRUE = () => true;
 
 function last(array) {
@@ -95,9 +101,9 @@ function resolveNodeDescriptor(node, descriptor) {
 function resolveNodePosition(node, descriptor) {
   let parts = descriptor.split('.');
   let lastPart = parts.pop();
-  let result = parts.length === 0 ?
-    node :
-    resolveNodeDescriptor(node, parts.join('.'));
+  let result = parts.length === 0
+    ? node
+    : resolveNodeDescriptor(node, parts.join('.'));
   if (!result) { return null; }
   return result[lastPart];
 }
@@ -235,6 +241,9 @@ class WASMTreeSitterLanguageMode {
     // ranges move with edits.
     this.pendingInjectionsMarkerLayer = buffer.addMarkerLayer();
 
+    // A cached window of the current buffer text; see `readCurrentText`.
+    this.textWindow = null;
+
     this.rootScopeDescriptor = new ScopeDescriptor({
       scopes: [grammar.scopeName]
     });
@@ -322,9 +331,7 @@ class WASMTreeSitterLanguageMode {
     // A destroyed language mode will never finish another transaction, so
     // release anyone waiting on the current one.
     this.resolveNextTransactionPromise();
-    // Clear the memory we used to hold the buffer text, but keep this a string
-    // in case something tries to call string methods on it.
-    this.cachedCurrentBufferText = '';
+    this.textWindow = null;
     this.isFoldableCache = [];
     let layers = this.getAllLanguageLayers();
     for (let layer of layers) {
@@ -388,6 +395,8 @@ class WASMTreeSitterLanguageMode {
   }
 
   bufferDidChange(change) {
+    // Any change makes the cached window of buffer text stale.
+    this.textWindow = null;
     if (!this.rootLanguageLayer) { return; }
 
     let { oldRange, newRange, oldText, newText } = change;
@@ -430,7 +439,6 @@ class WASMTreeSitterLanguageMode {
     for (const marker of this.injectionsMarkerLayer.getMarkers()) {
       marker.languageLayer.handleTextChange(edit, oldText, newText);
     }
-    this.cachedCurrentBufferText = this.buffer.getText();
   }
 
   bufferDidFinishTransaction({ changes }) {
@@ -817,6 +825,25 @@ class WASMTreeSitterLanguageMode {
     return point;
   }
 
+  // Text for Tree-sitter's input callback, read from the buffer as it is now.
+  // Trees keep their parse callback and use it for `node.text` (and so for
+  // query predicates), which must see current text even on a dirty tree.
+  //
+  // Answers from a cached window of text (see `TEXT_WINDOW_CHARS`), which
+  // `bufferDidChange` discards. A read near the window's end may return fewer
+  // characters than usual; that's fine, since callers ask again from where the
+  // text stopped. Only an empty string means the end of the buffer.
+  readCurrentText(index) {
+    let w = this.textWindow;
+    if (!w || index < w.start || index >= w.start + w.text.length) {
+      let text = this.buffer.getTextFromCharacterIndex(index, TEXT_WINDOW_CHARS);
+      if (text === '') { return ''; }
+      w = this.textWindow = { start: index, text };
+    }
+    let offset = index - w.start;
+    return w.text.slice(offset, offset + PARSE_CALLBACK_CHUNK_CHARS);
+  }
+
   // Private: Parse the buffer with the given language.
   //
   // Will try to parse synchronously, but will go async if the time budget for
@@ -835,6 +862,13 @@ class WASMTreeSitterLanguageMode {
   // or a {Promise} that eventually resolves with a {Tree}.
   //
   parseAsync(language, oldTree, includedRanges, { tag = null, isCancelled = null } = {}) {
+    // A layer's first update waits for its language to load, so it can start
+    // after the language mode (or the layer) is destroyed. Resolve to `null`,
+    // as a cancelled parse does; callers expect a promise or a tree.
+    if (this.destroyed || isCancelled?.()) {
+      return Promise.resolve(null);
+    }
+
     let devMode = atom.inDevMode();
     let parser = this.getOrCreateParserForLanguage(language);
     parser.reset();
@@ -863,16 +897,20 @@ class WASMTreeSitterLanguageMode {
     // the value constant until the parse is done, at which point we can
     // consult the latest version of the buffer text for the purpose of
     // accurate captures.
-    let parseDone = false;
-    let text = this.buffer.getText();
-    this.cachedCurrentBufferText = text;
+    //
+    // A snapshot freezes it without copying the whole buffer.
+    let snapshot = this.buffer.createTextSnapshot();
+
     // `web-tree-sitter` calls this with `(index, position)` only.
     let callback = (index) => {
-      // Stick with a frozen copy of the text at parse time… until parsing is
-      // done, at which point we should use the latest buffer text.
-      let currentText = parseDone ? this.cachedCurrentBufferText : text;
-      return currentText.slice(index, index + PARSE_CALLBACK_CHUNK_CHARS);
+      // If a snapshot is present, use it; if not, then parsing is done, and we
+      // should read from the live buffer.
+      if (!snapshot) { return this.readCurrentText(index); }
+      // The buffer was destroyed mid-parse; end the input.
+      if (snapshot.isDestroyed()) { return ''; }
+      return snapshot.getTextFromCharacterIndex(index, PARSE_CALLBACK_CHUNK_CHARS);
     };
+
     let progressCallback = makeProgressCallback(this.syncTimeoutMicros);
 
     let tree;
@@ -880,8 +918,8 @@ class WASMTreeSitterLanguageMode {
     let batchCount = 0;
 
     const cleanup = () => {
-      parseDone = true;
-      text = null; // (or else this closure retains a full text copy)
+      snapshot?.destroy();
+      snapshot = null;
       if (devMode && tag) {
         console.timeEnd(tag);
         if (batchCount > 0) {
@@ -940,6 +978,7 @@ class WASMTreeSitterLanguageMode {
             batchCount++;
             tree = parser.parse(callback, oldTree, { includedRanges, progressCallback });
           } catch (err) {
+            cleanup();
             return reject(err);
           }
 
@@ -973,13 +1012,7 @@ class WASMTreeSitterLanguageMode {
     let parser = this.getOrCreateParserForLanguage(language);
     parser.reset();
 
-    let text = this.buffer.getText();
-    this.cachedCurrentBufferText = text;
-    // `web-tree-sitter` calls this with `(index, position)` only.
-    let callback = (index) => {
-      let currentText = this.cachedCurrentBufferText;
-      return currentText.slice(index, index + PARSE_CALLBACK_CHUNK_CHARS);
-    };
+    let callback = (index) => this.readCurrentText(index);
 
     if (devMode && tag) { console.time(tag); }
     const result = parser.parse(callback, oldTree, { includedRanges });
@@ -989,7 +1022,7 @@ class WASMTreeSitterLanguageMode {
   }
 
   get tree() {
-    return this.rootLanguageLayer?.tree
+    return this.rootLanguageLayer?.tree;
   }
 
   /*
@@ -1338,9 +1371,9 @@ class WASMTreeSitterLanguageMode {
   getFoldRangesForChunk(chunkIndex) {
     let { startRow, endRow } = this.rowsForFoldChunk(chunkIndex);
     let start = new Point(startRow, 0);
-    let end = endRow > this.buffer.getLastRow() ?
-      this.buffer.getEndPosition() :
-      new Point(endRow, 0);
+    let end = endRow > this.buffer.getLastRow()
+      ? this.buffer.getEndPosition()
+      : new Point(endRow, 0);
 
     let result = this.rootLanguageLayer?.foldResolver?.getFoldRangesInRange(start, end) ??
       new Map();
@@ -3562,6 +3595,7 @@ class LanguageLayer {
         await this.currentParsePromise;
       } while (
         !this.destroyed &&
+        !this.languageMode.destroyed &&
         (!this.tree || this.tree.rootNode.hasChanges)
       );
 
