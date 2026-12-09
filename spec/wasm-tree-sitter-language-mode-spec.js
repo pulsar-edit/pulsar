@@ -5145,6 +5145,115 @@ describe('WASMTreeSitterLanguageMode', () => {
       expect(editor.lineTextForBufferRow(2)).toEqual(`    } `);
     });
 
+    it('does not parse synchronously to hint a dedent while the initial parse is in progress', async () => {
+      jasmine.useRealClock();
+      editor.updateAutoIndent(true);
+      const grammar = new WASMTreeSitterGrammar(atom.grammars, jsGrammarPath, jsConfig);
+      await grammar.setQueryForTest('indentsQuery', scm`
+        ["{"] @indent
+        ["}"] @dedent
+      `);
+
+      // Long enough that the initial parse can't finish within
+      // `syncTimeoutMicros` and has to go async. (Built from strings so that
+      // the whitespace-only row survives.)
+      buffer.setText([
+        'class Example {',
+        '  if (foo) {',
+        '    ',
+        '}',
+        'let x = 1;\n'.repeat(20000)
+      ].join('\n'));
+
+      const languageMode = new WASMTreeSitterLanguageMode({
+        grammar, buffer, syncTimeoutMicros: 10
+      });
+      let startedParsing;
+      let parseStarted = new Promise(resolve => startedParsing = resolve);
+      let originalParseAsync = languageMode.parseAsync;
+      spyOn(languageMode, 'parseAsync').and.callFake(function (...args) {
+        let result = originalParseAsync.apply(this, args);
+        startedParsing();
+        return result;
+      });
+      buffer.setLanguageMode(languageMode);
+      await parseStarted;
+
+      // If the initial parse were already done, this spec would prove nothing.
+      expect(languageMode.rootLanguageLayer.tree).toBeNull();
+
+      let parseSpy = spyOn(languageMode, 'parse').and.callThrough();
+      editor.setCursorBufferPosition([2, 4]);
+      editor.insertText('}', { autoIndent: true });
+
+      expect(parseSpy).not.toHaveBeenCalled();
+      // No tree, so no dedent: the row keeps the indentation that was typed.
+      expect(editor.lineTextForBufferRow(2)).toEqual(`    }`);
+
+      await languageMode.ready;
+      await languageMode.atTransactionEnd();
+    });
+
+    describe('when several cursors each ask for a dedent in one transaction', () => {
+      // Built from strings so that the whitespace-only rows survive.
+      const text = [
+        'function a() {',
+        '  if (foo) {',
+        '    ',
+        '}',
+        'function b() {',
+        '  if (bar) {',
+        '    ',
+        '}'
+      ].join('\n');
+
+      async function setUp() {
+        jasmine.useRealClock();
+        editor.updateAutoIndent(true);
+        const grammar = new WASMTreeSitterGrammar(atom.grammars, jsGrammarPath, jsConfig);
+        await grammar.setQueryForTest('indentsQuery', scm`
+          ["{"] @indent
+          ["}"] @dedent
+        `);
+        buffer.setText(text);
+        const languageMode = new WASMTreeSitterLanguageMode({ grammar, buffer });
+        buffer.setLanguageMode(languageMode);
+        await languageMode.ready;
+        await wait(0);
+        editor.setCursorBufferPosition([2, 4]);
+        editor.addCursorAtBufferPosition([6, 4]);
+        return languageMode;
+      }
+
+      it('re-parses synchronously while within the re-parse budget', async () => {
+        let languageMode = await setUp();
+        let parseSpy = spyOn(languageMode, 'parse').and.callThrough();
+
+        editor.insertText('}', { autoIndent: true });
+
+        expect(parseSpy).toHaveBeenCalled();
+        expect(editor.lineTextForBufferRow(2)).toEqual(`  }`);
+        expect(editor.lineTextForBufferRow(6)).toEqual(`  }`);
+      });
+
+      it('stops re-parsing synchronously once the budget is used up', async () => {
+        let languageMode = await setUp();
+        languageMode.transactionReparseBudgetMs = 0;
+        languageMode.currentTransactionReparseBudgetMs = 0;
+        let parseSpy = spyOn(languageMode, 'parse').and.callThrough();
+
+        editor.insertText('}', { autoIndent: true });
+        expect(parseSpy).not.toHaveBeenCalled();
+
+        await languageMode.atTransactionEnd();
+        await wait(0);
+        // The transaction made more than one change, so by the time the tree
+        // is fresh it's too late to dedent safely; the rows are left alone.
+        expect(editor.lineTextForBufferRow(2)).toEqual(`    }`);
+        expect(editor.lineTextForBufferRow(6)).toEqual(`    }`);
+      });
+    });
+
     it('maintains indent level through multiple newlines (removeTrailingWhitespace: true)', async () => {
       jasmine.useRealClock();
       editor.updateAutoIndent(true);

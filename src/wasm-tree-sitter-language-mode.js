@@ -5800,6 +5800,13 @@ class IndentResolver {
 
   suggestedIndentForEditedBufferRow(row, tabLength, options = {}) {
     let { languageMode } = this;
+
+    // Until the first parse is done there's no tree to query, and building
+    // one here would mean parsing the whole buffer synchronously. Skip the
+    // dedent check; the row keeps the indentation the user typed.
+    let root = languageMode.rootLanguageLayer;
+    if (!root || !root.tree || !root.ready) { return undefined; }
+
     const line = this.buffer.lineForRow(row);
     const currentRowIndent = this.indentLevelForLine(line, tabLength);
     let comparisonRow = options.comparisonRow ?? this.getComparisonRow(row, options);
@@ -5854,13 +5861,14 @@ class IndentResolver {
     // re-parse the tree in order to make an accurate indents query.
     let indentTree = options.tree;
     if (!indentTree) {
-      // Unlike `suggestedIndentForBufferRow`, this method is not something
-      // that can run in the middle of a transaction. That means we don't need
-      // to consult the reparse budget.
-      if (!controllingLayer.treeIsDirty || options.forceTreeParse || !this.useAsyncIndent || !this.useAsyncParsing) {
+      // As in `suggestedIndentForBufferRow`, prefer a synchronous re-parse
+      // unless this transaction has used up its re-parse budget. This method
+      // runs once per selection, so a multi-cursor edit can call it many
+      // times in one transaction.
+      if (!controllingLayer.treeIsDirty || options.forceTreeParse || !languageMode.shouldUseAsyncIndent()) {
         indentTree = controllingLayer.getOrParseTree();
       } else {
-        return this.atTransactionEnd().then(({ changeCount }) => {
+        return languageMode.atTransactionEnd().then(({ changeCount }) => {
           if (changeCount > 1) {
             // Unlike `suggestedIndentForBufferRow`, we should not return
             // `undefined` here and implicitly tell `TextEditor` to handle the
