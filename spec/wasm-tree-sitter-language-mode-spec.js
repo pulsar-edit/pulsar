@@ -1664,7 +1664,7 @@ describe('WASMTreeSitterLanguageMode', () => {
       const initialSeed = Date.now();
       for (let i = 0, trialCount = 10; i < trialCount; i++) {
         let seed = initialSeed + i;
-        // seed = 1541201470759
+        // seed = 1796494813307
         const random = Random(seed);
 
         // Parse the initial content and render all of the screen lines.
