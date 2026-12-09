@@ -1,6 +1,15 @@
 
 const TODO_PATTERN = /\b(TODO|FIXME|CHANGED|XXX|IDEA|HACK|NOTE|REVIEW|NB|BUG|QUESTION|COMBAK|TEMP|DEBUG|OPTIMIZE|WARNING)\b/;
 
+// Builds an injection query that filters candidate nodes during the query
+// itself, so `language` only runs for nodes that might contain a TODO.
+//
+// NOTE: `#match?` builds a `RegExp` from the pattern's source alone, so
+// `TODO_PATTERN` must not depend on flags.
+function queryForType(type) {
+  return `((${type}) @injection (#match? @injection ${JSON.stringify(TODO_PATTERN.source)}))`;
+}
+
 module.exports = {
   provideTodoInjection() {
     return {
@@ -46,6 +55,9 @@ module.exports = {
         for (let type of types) {
           atom.grammars.addInjectionPoint(scopeName, {
             type,
+            // A custom `language` callback might claim nodes the pattern
+            // doesn't match, so only filter natively without one.
+            query: options.language ? undefined : queryForType(type),
             language(node) {
               if (options.language) {
                 let result = options.language(node);

@@ -236,6 +236,7 @@ exports.activate = function () {
 
   atom.grammars.addInjectionPoint('text.html.php', {
     type: 'comment',
+    query: String.raw`((comment) @injection (#match? @injection "^/\\*\\*($|[^*])"))`,
     language(node) {
       if (isPhpDoc(node)) {
         return 'phpdoc';

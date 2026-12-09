@@ -1,6 +1,15 @@
 
 const HYPERLINK_PATTERN = /\bhttps?:/
 
+// Builds an injection query that filters candidate nodes during the query
+// itself, so `language` only runs for nodes that might contain a hyperlink.
+//
+// NOTE: `#match?` builds a `RegExp` from the pattern's source alone, so
+// `HYPERLINK_PATTERN` must not depend on flags.
+function queryForType(type) {
+  return `((${type}) @injection (#match? @injection ${JSON.stringify(HYPERLINK_PATTERN.source)}))`;
+}
+
 module.exports = {
   provideHyperlinkInjection() {
     return {
@@ -38,6 +47,9 @@ module.exports = {
         for (let type of types) {
           atom.grammars.addInjectionPoint(scopeName, {
             type,
+            // A custom `language` callback might claim nodes the pattern
+            // doesn't match, so only filter natively without one.
+            query: options.language ? undefined : queryForType(type),
             language(node) {
               if (options.language) {
                 let result = options.language(node);

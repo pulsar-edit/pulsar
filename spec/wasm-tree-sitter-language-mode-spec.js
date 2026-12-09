@@ -1635,6 +1635,239 @@ describe('WASMTreeSitterLanguageMode', () => {
         buffer.setLanguageMode(languageMode);
         await promise;
       });
+
+      it('only offers nodes that match an injection point’s query', async () => {
+        jasmine.useRealClock();
+        let language = jasmine.createSpy('language').and.returnValue('html');
+        jsGrammar.addInjectionPoint({
+          ...HTML_TEMPLATE_LITERAL_INJECTION_POINT,
+          query: `(call_expression arguments: (template_string)) @injection`,
+          language
+        });
+        atom.grammars.addGrammar(jsGrammar);
+        atom.grammars.addGrammar(htmlGrammar);
+        buffer.setText('foo();\nbar(1, 2);\nhtml `<b>x</b>`;');
+
+        const languageMode = new WASMTreeSitterLanguageMode({
+          grammar: jsGrammar, buffer, config: atom.config, grammars: atom.grammars
+        });
+        buffer.setLanguageMode(languageMode);
+        await languageMode.ready;
+
+        // Only the tagged template matched; `foo()` and `bar(1, 2)` never
+        // reached JS.
+        expect(language.calls.count()).toBe(1);
+      });
+
+      describe('in buffers tall enough to be processed in batches', () => {
+        // Mirrors `INJECTION_BATCH_CHARS` in the language mode.
+        const BATCH_CHARS = 512 * 1024;
+        // Every row is padded to this many characters, newline included, so
+        // that window boundaries fall at the start of known rows.
+        const ROW_CHARS = 64;
+        const ROWS_PER_WINDOW = BATCH_CHARS / ROW_CHARS; // 8192
+        const INJECTION = 'html `<b>x</b>`;';
+
+        // Long enough for three windows: rows 0–8192, 8192–16384, and
+        // 16384–16884.
+        const TOTAL_ROWS = 2 * ROWS_PER_WINDOW + 500;
+        const SINGLE_LINE_ROWS = [10, 12000, 16600];
+        // A multi-line injection that crosses the first window boundary, so
+        // both windows see its `call_expression`.
+        const BOUNDARY_ROW = ROWS_PER_WINDOW - 1;
+        const EXPECTED_ROWS = [10, BOUNDARY_ROW, 12000, 16600];
+
+        function row(text) {
+          return text.padEnd(ROW_CHARS - 1);
+        }
+
+        function buildTallText(totalRows = TOTAL_ROWS, singleLineRows = SINGLE_LINE_ROWS) {
+          let lines = new Array(totalRows).fill(row('a;'));
+          for (let r of singleLineRows) {
+            lines[r] = row(INJECTION);
+          }
+          if (totalRows > BOUNDARY_ROW + 2) {
+            lines[BOUNDARY_ROW] = row('html `<b>');
+            lines[BOUNDARY_ROW + 1] = row('x');
+            lines[BOUNDARY_ROW + 2] = row('</b>`;');
+          }
+          return lines.join('\n');
+        }
+
+        // `LanguageLayer` isn't exported, and a language mode creates its
+        // root layer and starts its first update in back-to-back promise
+        // callbacks — too late to spy on the instance. So we spy on the
+        // prototype, borrowed from a throwaway language mode.
+        async function getLanguageLayerPrototype() {
+          let scratchBuffer = new TextBuffer({ text: '' });
+          let scratchMode = new WASMTreeSitterLanguageMode({
+            grammar: jsGrammar,
+            buffer: scratchBuffer,
+            config: atom.config,
+            grammars: atom.grammars
+          });
+          await scratchMode.ready;
+          let proto = Object.getPrototypeOf(scratchMode.rootLanguageLayer);
+          scratchMode.destroy();
+          return proto;
+        }
+
+        function injectionRowsOf(languageMode) {
+          return Array.from(languageMode.rootLanguageLayer.childLayerMarkers)
+            .map(marker => marker.getRange().start.row)
+            .sort((a, b) => a - b);
+        }
+
+        async function loadTallBuffer(text = buildTallText()) {
+          atom.grammars.addGrammar(jsGrammar);
+          atom.grammars.addGrammar(htmlGrammar);
+          let proto = await getLanguageLayerPrototype();
+          let batchSpy = spyOn(proto, '_gatherInjectionCandidatesInBatches').and.callThrough();
+
+          buffer.setText(text);
+          const languageMode = new WASMTreeSitterLanguageMode({
+            grammar: jsGrammar, buffer, config: atom.config, grammars: atom.grammars
+          });
+          buffer.setLanguageMode(languageMode);
+          await languageMode.ready;
+          await languageMode.atTransactionEnd();
+          return { languageMode, batchSpy };
+        }
+
+        it('finds the same injections as an unbatched pass, without duplicates', async () => {
+          jasmine.useRealClock();
+          let { languageMode, batchSpy } = await loadTallBuffer();
+
+          expect(batchSpy.calls.all().some(call => call.object.depth === 0)).toBe(true);
+          expect(injectionRowsOf(languageMode)).toEqual(EXPECTED_ROWS);
+        });
+
+        it('finds the same injections when the injection point has a query', async () => {
+          jasmine.useRealClock();
+          jsGrammar.removeInjectionPoint(HTML_TEMPLATE_LITERAL_INJECTION_POINT);
+          jsGrammar.addInjectionPoint({
+            ...HTML_TEMPLATE_LITERAL_INJECTION_POINT,
+            query: `(call_expression arguments: (template_string)) @injection`
+          });
+          let { languageMode, batchSpy } = await loadTallBuffer();
+
+          expect(batchSpy.calls.all().some(call => call.object.depth === 0)).toBe(true);
+          expect(injectionRowsOf(languageMode)).toEqual(EXPECTED_ROWS);
+        });
+
+        it('batches a long buffer with no newlines', async () => {
+          jasmine.useRealClock();
+          // One row of `a;a;a;…`, with injections near the start, straddling
+          // the first window boundary, and in the third window.
+          let text = '';
+          let expectedColumns = [];
+          const fillTo = (index) => {
+            text += 'a;'.repeat(Math.floor((index - text.length) / 2));
+          };
+          for (let target of [20, BATCH_CHARS - 8, 2 * BATCH_CHARS + 1000]) {
+            fillTo(target);
+            expectedColumns.push(text.length);
+            text += INJECTION;
+          }
+          fillTo(2 * BATCH_CHARS + 50000);
+
+          let { languageMode, batchSpy } = await loadTallBuffer(text);
+
+          expect(buffer.getLineCount()).toBe(1);
+          expect(batchSpy.calls.all().some(call => call.object.depth === 0)).toBe(true);
+          let columns = Array.from(languageMode.rootLanguageLayer.childLayerMarkers)
+            .map(marker => marker.getRange().start.column)
+            .sort((a, b) => a - b);
+          expect(columns).toEqual(expectedColumns);
+        });
+
+        it('finishes the job on the next update if the buffer changes mid-batch', async () => {
+          jasmine.useRealClock();
+          atom.grammars.addGrammar(jsGrammar);
+          atom.grammars.addGrammar(htmlGrammar);
+          let proto = await getLanguageLayerPrototype();
+
+          // After the root layer's first window, schedule an edit. It's queued
+          // before the gatherer's own `setImmediate`, so it lands between
+          // windows and the gatherer must abandon this pass.
+          const originalCandidates = proto._injectionCandidatesForRange;
+          let rootWindowCalls = 0;
+          spyOn(proto, '_injectionCandidatesForRange').and.callFake(function (...args) {
+            if (this.depth === 0) {
+              rootWindowCalls++;
+              if (rootWindowCalls === 1) {
+                setImmediate(() => buffer.insert([0, 0], 'b;\n'));
+              }
+            }
+            return originalCandidates.apply(this, args);
+          });
+
+          buffer.setText(buildTallText());
+          const languageMode = new WASMTreeSitterLanguageMode({
+            grammar: jsGrammar, buffer, config: atom.config, grammars: atom.grammars
+          });
+          buffer.setLanguageMode(languageMode);
+          await languageMode.ready;
+          // The edit's transaction was adopted by the initial update; it must
+          // still settle, without waiting for another edit.
+          await languageMode.atTransactionEnd();
+
+          // One full pass is three windows; the abandoned pass adds at least
+          // one more.
+          expect(rootWindowCalls).toBeGreaterThan(3);
+          expect(languageMode.rootLanguageLayer.pendingInjectionMarker).toBeFalsy();
+          // Every injection is present, shifted down by the inserted line.
+          expect(injectionRowsOf(languageMode)).toEqual(EXPECTED_ROWS.map(row => row + 1));
+        });
+
+        it('tracks an abandoned range through the edit that interrupted it', async () => {
+          jasmine.useRealClock();
+          atom.grammars.addGrammar(jsGrammar);
+          atom.grammars.addGrammar(htmlGrammar);
+
+          buffer.setText(new Array(1000).fill('a;').join('\n'));
+          const languageMode = new WASMTreeSitterLanguageMode({
+            grammar: jsGrammar, buffer, config: atom.config, grammars: atom.grammars
+          });
+          buffer.setLanguageMode(languageMode);
+          await languageMode.ready;
+
+          // Paste a block tall enough to be gathered in batches into the
+          // middle of the buffer, so the batched range doesn't reach the end
+          // of the buffer. One injection sits near the block's end.
+          const PASTE_ROW = 500;
+          const BLOCK_ROWS = ROWS_PER_WINDOW + 1000;
+          const BLOCK_INJECTION_ROWS = [10, BLOCK_ROWS - 5];
+
+          // After the paste's first window, insert lines above the batched
+          // range. The abandoned range must move down with the text, or the
+          // injection near the block's end falls outside it.
+          const INSERTED_ROWS = 100;
+          let layer = languageMode.rootLanguageLayer;
+          const originalCandidates = layer._injectionCandidatesForRange;
+          let windowCalls = 0;
+          spyOn(layer, '_injectionCandidatesForRange').and.callFake(function (...args) {
+            windowCalls++;
+            if (windowCalls === 1) {
+              setImmediate(() => {
+                buffer.insert([0, 0], 'b;\n'.repeat(INSERTED_ROWS));
+              });
+            }
+            return originalCandidates.apply(this, args);
+          });
+
+          buffer.insert([PASTE_ROW, 0], buildTallText(BLOCK_ROWS, BLOCK_INJECTION_ROWS) + '\n');
+          await languageMode.atTransactionEnd();
+          await languageMode.atTransactionEnd();
+
+          expect(windowCalls).toBeGreaterThan(2);
+          expect(layer.pendingInjectionMarker).toBeFalsy();
+          // `buildTallText` also adds the injection at `BOUNDARY_ROW`.
+          expect(injectionRowsOf(languageMode)).toEqual(
+            [10, BOUNDARY_ROW, BLOCK_ROWS - 5].map(row => row + PASTE_ROW + INSERTED_ROWS)
+          );
+        });
+      });
     });
   });
 
