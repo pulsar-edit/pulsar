@@ -508,6 +508,49 @@ describe('AtomApplication', function() {
       });
     });
 
+    describe('focusing an existing window', function() {
+      let originalPlatform, appFocus;
+
+      function setPlatform(value) {
+        Object.defineProperty(process, 'platform', { value });
+      }
+
+      // `scenario.open` forces `preserveFocus`, which skips the code under
+      // test, so call `openWithOptions` directly.
+      function openWithFocus(args) {
+        const options = parseCommandLine(args);
+        options.pathsToOpen = scenario.convertPaths(options.pathsToOpen);
+        return scenario.getApplication(0).openWithOptions(options);
+      }
+
+      beforeEach(async function() {
+        originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+        appFocus = sinon.stub(electron.app, 'focus');
+        await scenario.preconditions('[a _] [_ _]');
+      });
+
+      afterEach(function() {
+        Object.defineProperty(process, 'platform', originalPlatform);
+      });
+
+      // On Windows, `app.focus()` foregrounds whichever window is first in
+      // z-order, so we must re-focus the chosen window after calling it.
+      it('focuses the chosen window after app.focus() on Windows', async function() {
+        setPlatform('win32');
+        const w = await openWithFocus(['--add', 'b/2.md']);
+        assert.isTrue(appFocus.called);
+        assert.isTrue(w.focus.called);
+        assert.isTrue(w.focus.lastCall.calledAfter(appFocus.lastCall));
+      });
+
+      it('does not call app.focus() on Linux', async function() {
+        setPlatform('linux');
+        const w = await openWithFocus(['--add', 'b/2.md']);
+        assert.isFalse(appFocus.called);
+        assert.isTrue(w.focus.called);
+      });
+    });
+
     describe('--wait', function() {
       it('kills the specified pid after a newly-opened window is closed', async function() {
         const [w0] = await scenario.launch(

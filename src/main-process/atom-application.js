@@ -1137,6 +1137,11 @@ module.exports = class AtomApplication extends EventEmitter {
         if (process.platform !== 'linux') {
           app.focus({ steal: true });
         }
+        // See the comment in `openPaths`: on Windows, `app.focus()` may pick
+        // a different window, so focus this one explicitly afterward.
+        if (process.platform === 'win32') {
+          window.focus();
+        }
       })
     );
     this.disposable.add(
@@ -1538,6 +1543,13 @@ module.exports = class AtomApplication extends EventEmitter {
         // Pulsar window is brought above windows from other applications.
         if (process.platform !== 'linux') {
           app.focus({ steal: true });
+        }
+        // On Windows, `app.focus()` foregrounds whichever of our windows
+        // comes first in z-order, which isn't necessarily the one we just
+        // chose. Now that the app is allowed to take the foreground, focus
+        // the intended window again so that it wins.
+        if (process.platform === 'win32') {
+          openedWindow.focus();
         }
       }
       openedWindow.replaceEnvironment(env);
