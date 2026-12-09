@@ -38,7 +38,7 @@
     "@pulsar-edit/pathwatcher": "^9.1.1",
     "@pulsar-edit/scandal": "^4.0.0",
     "@pulsar-edit/superstring": "^3.2.0",
-    "@pulsar-edit/text-buffer": "^16.1.0",
+    "@pulsar-edit/text-buffer": "^16.1.1",
     "@vscode/ripgrep": "1.18.0",
     "about": "file:packages/about",
     "archive-view": "file:packages/archive-view",

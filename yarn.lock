@@ -1983,10 +1983,10 @@
   dependencies:
     node-addon-api "^8.5.0"
 
-"@pulsar-edit/text-buffer@^16.1.0":
-  version "16.1.0"
-  resolved "https://registry.yarnpkg.com/@pulsar-edit/text-buffer/-/text-buffer-16.1.0.tgz#23e3e32e5c27b16a9fd3af3c4046cc53c748c8d5"
-  integrity sha512-MBesOLBiIpIy0r4qsU7gTh2LcL10toUmZBNMDchMV79JLrMyxIP5HeO6IwcObVerUbkCUTgOb4mFt/klOn/STQ==
+"@pulsar-edit/text-buffer@^16.1.1":
+  version "16.1.1"
+  resolved "https://registry.yarnpkg.com/@pulsar-edit/text-buffer/-/text-buffer-16.1.1.tgz#5506bd01cb85da9d321966a41cb47dba706329c1"
+  integrity sha512-TfpWIAP2XVUZwowVGS1qqzneazu4N7Krpd7CKiNcKu+H8Qwlo/UaTzaR0/xNfmgvbx0Fup4G/o8TaYrfRbQzyQ==
   dependencies:
     "@pulsar-edit/pathwatcher" "^9.0.4"
     "@pulsar-edit/superstring" "^3.2.0"
