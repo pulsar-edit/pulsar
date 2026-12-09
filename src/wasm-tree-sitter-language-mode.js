@@ -911,8 +911,6 @@ class WASMTreeSitterLanguageMode {
       return snapshot.getTextFromCharacterIndex(index, PARSE_CALLBACK_CHUNK_CHARS);
     };
 
-    let progressCallback = makeProgressCallback(this.syncTimeoutMicros);
-
     let tree;
     // eslint-disable-next-line no-unused-vars
     let batchCount = 0;
@@ -932,7 +930,10 @@ class WASMTreeSitterLanguageMode {
     if (devMode && tag) { console.time(tag); }
 
     // Attempt a synchronous parse.
-    tree = parser.parse(callback, oldTree, { includedRanges, progressCallback });
+    tree = parser.parse(callback, oldTree, {
+      includedRanges,
+      progressCallback: makeProgressCallback(this.syncTimeoutMicros)
+    });
 
     // The tree can be `null` if we never set a language on the `Parser`
     // instance — but we definitely did that. So if it's `null` after calling
@@ -976,7 +977,10 @@ class WASMTreeSitterLanguageMode {
           }
           try {
             batchCount++;
-            tree = parser.parse(callback, oldTree, { includedRanges, progressCallback });
+            tree = parser.parse(callback, oldTree, {
+              includedRanges,
+              progressCallback: makeProgressCallback(this.syncTimeoutMicros)
+            });
           } catch (err) {
             cleanup();
             return reject(err);

@@ -5356,6 +5356,51 @@ describe('WASMTreeSitterLanguageMode', () => {
       return languageMode;
     }
 
+    it('gives each job of an async parse its own time budget', async () => {
+      const SYNC_TIMEOUT_MICROS = 1000;
+      const grammar = new WASMTreeSitterGrammar(atom.grammars, jsGrammarPath, jsConfig);
+      // Long enough that the initial parse takes many jobs.
+      buffer.setText('let x = 1;\n'.repeat(50000));
+      const languageMode = new WASMTreeSitterLanguageMode({
+        buffer, grammar, syncTimeoutMicros: SYNC_TIMEOUT_MICROS
+      });
+
+      // Time every `Parser#parse` call on the parsers this language mode uses.
+      // Each call is one job of an async parse (or the first, synchronous
+      // attempt).
+      let jobTimes = [];
+      let originalGetParser = languageMode.getOrCreateParserForLanguage;
+      spyOn(languageMode, 'getOrCreateParserForLanguage').and.callFake(function (...args) {
+        let parser = originalGetParser.apply(this, args);
+        if (!jobTimes.parsers?.has(parser)) {
+          (jobTimes.parsers ??= new Set()).add(parser);
+          let originalParse = parser.parse;
+          parser.parse = function (...parseArgs) {
+            let start = performance.now();
+            try {
+              return originalParse.apply(this, parseArgs);
+            } finally {
+              jobTimes.push(performance.now() - start);
+            }
+          };
+        }
+        return parser;
+      });
+
+      buffer.setLanguageMode(languageMode);
+      await languageMode.ready;
+
+      // If the parse finished in a few jobs, this spec proves nothing.
+      expect(jobTimes.length).toBeGreaterThan(10);
+
+      // Every job but the last should run until its budget is spent. If one
+      // budget were shared by all the jobs, every job after the first would
+      // stop almost immediately, and the average would be a few microseconds.
+      let fullJobs = jobTimes.slice(0, -1);
+      let averageMs = fullJobs.reduce((a, b) => a + b, 0) / fullJobs.length;
+      expect(averageMs).toBeGreaterThan((SYNC_TIMEOUT_MICROS / 1000) / 2);
+    });
+
     it("doesn't copy the whole buffer when the buffer changes", async () => {
       const languageMode = await loadLanguageMode('let x = 1;\n'.repeat(100));
       spyOn(buffer, 'getText').and.callThrough();
