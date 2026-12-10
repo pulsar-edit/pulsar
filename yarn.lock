@@ -1976,20 +1976,20 @@
   dependencies:
     node-addon-api "^8.8.0"
 
-"@pulsar-edit/superstring@^3.0.4", "@pulsar-edit/superstring@^3.0.8":
-  version "3.0.8"
-  resolved "https://registry.yarnpkg.com/@pulsar-edit/superstring/-/superstring-3.0.8.tgz#897b0f6c3af1911bf15e152e93b324c67c04fe2e"
-  integrity sha512-iGnodyvD9eHPD75xykgPy1d/wyx4tn/gPRZzm3bTQ3kBywBwhom6jVLtHeq8IBnL4APqoJ8WgAvU24G+tOT7RA==
+"@pulsar-edit/superstring@^3.0.4", "@pulsar-edit/superstring@^3.2.0":
+  version "3.2.0"
+  resolved "https://registry.yarnpkg.com/@pulsar-edit/superstring/-/superstring-3.2.0.tgz#45224424aef78fa4db132f1b31fa2b29ebc919a3"
+  integrity sha512-zECtFC7ty14ak4yqSaZQm8DOVawJH/AafasGp0b/6XQsjLg6NHiCqt2jZ5a1MMPZVr3oj1csuoP5xj3emjBviQ==
   dependencies:
     node-addon-api "^8.5.0"
 
-"@pulsar-edit/text-buffer@^16.0.0":
-  version "16.0.0"
-  resolved "https://registry.yarnpkg.com/@pulsar-edit/text-buffer/-/text-buffer-16.0.0.tgz#2593c8ea73a6a56bc51bb019cc86607b9794b410"
-  integrity sha512-R2PJyDfZIGOThsvNqZZlonX8TTtduS9+Liiktm4iSPv99E1+332MoXiwq3GHkxXTlRZHkLzNhPLTUNZi3g3/cg==
+"@pulsar-edit/text-buffer@^16.1.1":
+  version "16.1.1"
+  resolved "https://registry.yarnpkg.com/@pulsar-edit/text-buffer/-/text-buffer-16.1.1.tgz#5506bd01cb85da9d321966a41cb47dba706329c1"
+  integrity sha512-TfpWIAP2XVUZwowVGS1qqzneazu4N7Krpd7CKiNcKu+H8Qwlo/UaTzaR0/xNfmgvbx0Fup4G/o8TaYrfRbQzyQ==
   dependencies:
     "@pulsar-edit/pathwatcher" "^9.0.4"
-    "@pulsar-edit/superstring" "^3.0.8"
+    "@pulsar-edit/superstring" "^3.2.0"
     delegato "^1.0.0"
     diff "^2.2.1"
     event-kit "^2.4.0"
