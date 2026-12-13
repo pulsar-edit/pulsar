@@ -8,9 +8,10 @@ module.exports = {
     }
   },
   addMarker(label, dateTime) {
-    if (!startTime) {
-      return;
+    if (typeof performance !== 'undefined' && performance.mark) {
+      performance.mark(label);
     }
+    if (!startTime) return;
 
     dateTime = dateTime || Date.now();
     markers.push({ label, time: dateTime - startTime });
