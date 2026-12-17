@@ -78,6 +78,34 @@ async function modifyMainPackageJson(
 
 // END Monkey-patch.
 
+// Monkey-patch: make Linux desktop entries launch via `pulsar.sh`.
+//
+// electron-builder won't let us set `Exec` (it throws if `desktop.entry.Exec`
+// is present), and for deb/rpm it hard-codes the path to the binary in
+// `/opt`. We want every launch on Linux to go through the shell script, which
+// `post-install.sh` installs to `/usr/bin/${executable}`. Targets that supply
+// their own `exec` (AppImage → `AppRun`) are left alone.
+//
+// See: https://github.com/pulsar-edit/pulsar/issues/1580
+
+/* eslint-disable node/no-extraneous-require */
+const { LinuxTargetHelper } = require('app-builder-lib/out/targets/LinuxTargetHelper');
+/* eslint-enable node/no-extraneous-require */
+
+if (typeof LinuxTargetHelper?.prototype?.computeDesktopEntry !== 'function') {
+  throw new Error(
+    `electron-builder internals changed; can't patch desktop entry generation`
+  );
+}
+const originalComputeDesktopEntry = LinuxTargetHelper.prototype.computeDesktopEntry;
+LinuxTargetHelper.prototype.computeDesktopEntry = function (targetSpecificOptions, exec, extra) {
+  if (exec == null) {
+    exec = `env ATOM_DISABLE_SHELLING_OUT_FOR_ENVIRONMENT=false ${this.packager.executableName} %F`;
+  }
+  return originalComputeDesktopEntry.call(this, targetSpecificOptions, exec, extra);
+};
+// END Monkey-patch.
+
 const builder = require('electron-builder');
 
 const ARGS = yargs(hideBin(process.argv))
@@ -300,7 +328,83 @@ let options = {
     // construction of the icon path, so we have to specify a folder containing
     // multiple icons named each with its size.
     icon: "resources/icons",
-    category: "Development",
+    // This becomes the desktop entry's `Categories` value. (Setting
+    // `Categories` in `desktop.entry` won't work; electron-builder overwrites
+    // it with this value.)
+    category: "Utility;TextEditor;Development",
+    // File types for which Pulsar registers itself as a handler in the desktop
+    // entry's `MimeType` value.
+    mimeTypes: [
+      "application/javascript",
+      "application/json",
+      "application/x-httpd-eruby",
+      "application/x-httpd-php",
+      "application/x-httpd-php3",
+      "application/x-httpd-php4",
+      "application/x-httpd-php5",
+      "application/x-ruby",
+      "application/x-bash",
+      "application/x-csh",
+      "application/x-sh",
+      "application/x-zsh",
+      "application/x-shellscript",
+      "application/x-sql",
+      "application/x-tcl",
+      "application/xhtml+xml",
+      "application/xml",
+      "application/xml-dtd",
+      "application/x-zerosize",
+      "application/xslt+xml",
+      "text/coffeescript",
+      "text/css",
+      "text/html",
+      "text/plain",
+      "text/xml",
+      "text/xml-dtd",
+      "text/x-bash",
+      "text/x-c++",
+      "text/x-c++hdr",
+      "text/x-c++src",
+      "text/x-c",
+      "text/x-chdr",
+      "text/x-csh",
+      "text/x-csrc",
+      "text/x-dsrc",
+      "text/x-diff",
+      "text/x-go",
+      "text/x-java",
+      "text/x-java-source",
+      "text/x-makefile",
+      "text/x-markdown",
+      "text/x-objc",
+      "text/x-perl",
+      "text/x-php",
+      "text/x-python",
+      "text/x-ruby",
+      "text/x-sh",
+      "text/x-zsh",
+      "text/yaml",
+      "inode/directory"
+    ],
+    desktop: {
+      // Extra `[Desktop Entry]` fields. `Exec` can't be set here (electron-
+      // builder throws); see the `computeDesktopEntry` monkey-patch above.
+      entry: {
+        GenericName: "Text Editor",
+        StartupNotify: "true",
+        // electron-builder writes the `[Desktop Action]` sections below, but
+        // doesn't add the `Actions` key that lists them.
+        Actions: "new-window;"
+      },
+      desktopActions: {
+        "new-window": {
+          Name: "New Window",
+          // Like the main `Exec`, this goes through `pulsar.sh`, so it must
+          // opt back into shelling out for the environment.
+          Exec: `env ATOM_DISABLE_SHELLING_OUT_FOR_ENVIRONMENT=false ${baseName} --new-window`
+        }
+      }
+    },
     synopsis: "A community-led hyper-hackable text editor",
     target: [
       { target: 'appimage' },
