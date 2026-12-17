@@ -508,6 +508,55 @@ describe('AtomApplication', function() {
       });
     });
 
+    describe('focusing an existing window', function() {
+      let originalPlatform, appFocus;
+
+      function setPlatform(value) {
+        Object.defineProperty(process, 'platform', { value });
+      }
+
+      // `scenario.open` forces `preserveFocus`, which skips the code under
+      // test, so call `openWithOptions` directly.
+      function openWithFocus(args) {
+        const options = parseCommandLine(args);
+        options.pathsToOpen = scenario.convertPaths(options.pathsToOpen);
+        return scenario.getApplication(0).openWithOptions(options);
+      }
+
+      beforeEach(async function() {
+        originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+        appFocus = sinon.stub(electron.app, 'focus');
+        await scenario.preconditions('[a _] [_ _]');
+      });
+
+      afterEach(function() {
+        Object.defineProperty(process, 'platform', originalPlatform);
+      });
+
+      // On Windows, `app.focus()` focuses the oldest visible window, which
+      // may not be the chosen one, so we must focus the chosen window alone.
+      it('focuses only the chosen window on Windows', async function() {
+        setPlatform('win32');
+        const w = await openWithFocus(['--add', 'b/2.md']);
+        assert.isFalse(appFocus.called);
+        assert.isTrue(w.focus.called);
+      });
+
+      it('focuses the chosen window and calls app.focus() on macOS', async function() {
+        setPlatform('darwin');
+        const w = await openWithFocus(['--add', 'b/2.md']);
+        assert.isTrue(appFocus.called);
+        assert.isTrue(w.focus.called);
+      });
+
+      it('does not call app.focus() on Linux', async function() {
+        setPlatform('linux');
+        const w = await openWithFocus(['--add', 'b/2.md']);
+        assert.isFalse(appFocus.called);
+        assert.isTrue(w.focus.called);
+      });
+    });
+
     describe('--wait', function() {
       it('kills the specified pid after a newly-opened window is closed', async function() {
         const [w0] = await scenario.launch(
