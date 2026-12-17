@@ -49,7 +49,7 @@
 set -e
 
 # Use `appimagetool`’s names for our two processor architectures.
-if [[ "${1:x86_64}" == "x86_64" ]]; then
+if [[ "${1:-x86_64}" == "x86_64" ]]; then
   APPIMAGE_ARCH="x86_64"
   APPIMAGETOOL_ARCH="x86_64"
 else
@@ -60,7 +60,7 @@ fi
 # The second argument can optionally be used if CI is building for a
 # non-standard release channel. If so, the CI job should pass the executable
 # name for Pulsar — e.g., `pulsar-next` for the `next` channel.
-SCRIPT_NAME="${2:pulsar}"
+SCRIPT_NAME="${2:-pulsar}"
 
 echo "Architecture is: ${APPIMAGE_ARCH}"
 
@@ -98,11 +98,49 @@ rm -f AppRun
 # Next we'll use `awk` to replace the reference to BIN in `AppRun` so that it
 # points to `pulsar.sh` rather than the `pulsar` executable.
 echo "Making new AppRun…"
-if [ $SCRIPT_NAME == "pulsar-next" ]; then
+if [ "$SCRIPT_NAME" == "pulsar-next" ]; then
   awk '{sub(/BIN=(.*?)/,"BIN=\"$APPDIR/resources/pulsar-next.sh\""); print}' AppRun.old > AppRun
 else
   awk '{sub(/BIN=(.*?)/,"BIN=\"$APPDIR/resources/pulsar.sh\""); print}' AppRun.old > AppRun
 fi
+
+# Every launch of the AppImage goes through `AppRun`, whether from a terminal or
+# from the desktop, so `pulsar.sh` can't tell the two apart and always defaults
+# `ATOM_DISABLE_SHELLING_OUT_FOR_ENVIRONMENT` to `true`. That's wrong for
+# desktop launches, which lack the user's login environment and need Pulsar to
+# shell out for it. (deb and rpm desktop entries set the variable to `false`
+# in their `Exec`; the AppImage has no equivalent.)
+#
+# So we teach `AppRun` to tell for itself: if none of the standard streams is a
+# terminal, assume a desktop launch and set the variable to `false`. If the
+# user has already set it, we leave it alone.
+#
+# See: https://github.com/pulsar-edit/pulsar/issues/1581
+APPRUN_ENV_CHECK=$(cat <<'EOF'
+
+# Added by Pulsar's `fix-linux-appimage.sh`: when launched from the desktop
+# rather than a terminal, have Pulsar shell out for the user's environment.
+if [ -z "$ATOM_DISABLE_SHELLING_OUT_FOR_ENVIRONMENT" ] && ! { [ -t 0 ] || [ -t 1 ] || [ -t 2 ]; }; then
+  export ATOM_DISABLE_SHELLING_OUT_FOR_ENVIRONMENT=false
+fi
+
+EOF
+)
+
+# Insert the check directly after the shebang. We pass the snippet via
+# `ENVIRON` rather than `awk -v` because the latter would process backslash
+# escapes. If line 1 isn't a shebang, `electron-builder` has changed what
+# `AppRun` looks like; fail loudly rather than guess where to put it.
+echo "Adding terminal detection to AppRun…"
+APPRUN_ENV_CHECK="$APPRUN_ENV_CHECK" awk '
+  NR == 1 && /^#!/ { print; print ENVIRON["APPRUN_ENV_CHECK"]; inserted = 1; next }
+  { print }
+  END { if (!inserted) exit 1 }
+' AppRun > AppRun.tmp || {
+  echo "AppRun does not start with a shebang; can't add terminal detection!" >&2
+  exit 1
+}
+mv AppRun.tmp AppRun
 chmod a+x AppRun
 
 # For sanity's sake, show the new line so we know that this was done properly
@@ -110,6 +148,8 @@ chmod a+x AppRun
 # `electron-builder` and find that this generated line has changed somehow.
 echo "Rewrote BIN to read:"
 cat AppRun | grep "BIN="
+echo "Start of AppRun now reads:"
+head -n 10 AppRun
 
 # We don't need the old `AppRun` anymore.
 echo "Removing AppRun.old…"
