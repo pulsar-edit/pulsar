@@ -1131,16 +1131,16 @@ module.exports = class AtomApplication extends EventEmitter {
         // On Linux, `window.show()` is enough to make the new window
         // frontmost, at least on X11. (TODO: Investigate Wayland behavior.)
         //
-        // On both Windows and macOS (despite their varying window management
-        // models!) we must also call `app.focus()` to ensure the frontmost
+        // On Windows, `app.focus()` would focus the oldest visible window
+        // rather than this one (see `openPaths`), so focus this window
+        // directly.
+        //
+        // On macOS we must also call `app.focus()` to ensure the frontmost
         // Pulsar window is brought above windows from other applications.
-        if (process.platform !== 'linux') {
-          app.focus({ steal: true });
-        }
-        // See the comment in `openPaths`: on Windows, `app.focus()` may pick
-        // a different window, so focus this one explicitly afterward.
         if (process.platform === 'win32') {
           window.focus();
+        } else if (process.platform === 'darwin') {
+          app.focus({ steal: true });
         }
       })
     );
@@ -1532,24 +1532,23 @@ module.exports = class AtomApplication extends EventEmitter {
       if (!preserveFocus) {
         if (openedWindow.isMinimized()) {
           openedWindow.restore();
+          // `restore()` isn't guaranteed to activate the window on Windows.
+          if (process.platform === 'win32') openedWindow.focus();
         } else {
           openedWindow.focus();
         }
-        // On Linux, `window.show()` is enough to make the existing window
+        // On Linux, `window.focus()` is enough to make the existing window
         // frontmost, at least on X11. (TODO: Investigate Wayland behavior.)
         //
-        // On both Windows and macOS (despite their varying window management
-        // models!) we must also call `app.focus()` to ensure the frontmost
+        // On Windows, it's also enough, thanks to the single-instance-lock
+        // workaround in `start.js` that lets us take the foreground. We must
+        // _not_ call `app.focus()` there: on Windows it simply focuses the
+        // oldest visible window, which may not be the one we just chose.
+        //
+        // On macOS we must also call `app.focus()` to ensure the frontmost
         // Pulsar window is brought above windows from other applications.
-        if (process.platform !== 'linux') {
+        if (process.platform === 'darwin') {
           app.focus({ steal: true });
-        }
-        // On Windows, `app.focus()` foregrounds whichever of our windows
-        // comes first in z-order, which isn't necessarily the one we just
-        // chose. Now that the app is allowed to take the foreground, focus
-        // the intended window again so that it wins.
-        if (process.platform === 'win32') {
-          openedWindow.focus();
         }
       }
       openedWindow.replaceEnvironment(env);

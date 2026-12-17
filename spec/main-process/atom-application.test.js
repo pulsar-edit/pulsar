@@ -533,14 +533,20 @@ describe('AtomApplication', function() {
         Object.defineProperty(process, 'platform', originalPlatform);
       });
 
-      // On Windows, `app.focus()` foregrounds whichever window is first in
-      // z-order, so we must re-focus the chosen window after calling it.
-      it('focuses the chosen window after app.focus() on Windows', async function() {
+      // On Windows, `app.focus()` focuses the oldest visible window, which
+      // may not be the chosen one, so we must focus the chosen window alone.
+      it('focuses only the chosen window on Windows', async function() {
         setPlatform('win32');
+        const w = await openWithFocus(['--add', 'b/2.md']);
+        assert.isFalse(appFocus.called);
+        assert.isTrue(w.focus.called);
+      });
+
+      it('focuses the chosen window and calls app.focus() on macOS', async function() {
+        setPlatform('darwin');
         const w = await openWithFocus(['--add', 'b/2.md']);
         assert.isTrue(appFocus.called);
         assert.isTrue(w.focus.called);
-        assert.isTrue(w.focus.lastCall.calledAfter(appFocus.lastCall));
       });
 
       it('does not call app.focus() on Linux', async function() {
