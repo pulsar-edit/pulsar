@@ -2,7 +2,7 @@
 
 Provides symbols to `symbols-view` via Tree-sitter queries.
 
-Tree-sitter grammars [with tags queries](https://tree-sitter.github.io/tree-sitter/code-navigation-systems) can very easily give us a list of all the symbols in a file without the drawbacks of a `ctags`-based approach. For instance, they operate on the contents of the buffer, not the contents of the file on disk, so they work just fine in brand-new files and in files that have been modified since the last save.
+Tree-sitter grammars [with tags queries](https://tree-sitter.github.io/tree-sitter/4-code-navigation.html) can very easily give us a list of all the symbols in a file without the drawbacks of a `ctags`-based approach. For instance, they operate on the contents of the buffer, not the contents of the file on disk, so they work just fine in brand-new files and in files that have been modified since the last save.
 
 This provider does not currently support project-wide symbol search, but possibly could do so in the future.
 
@@ -14,7 +14,7 @@ If you’re writing your own grammar, or contributing a `tags.scm` to a grammar 
 
 ### Query syntax
 
-The query syntax starts as a subset of what is described [on this page](https://tree-sitter.github.io/tree-sitter/code-navigation-systems). Here’s what this package can understand:
+The query syntax starts as a subset of what is described [on this page](https://tree-sitter.github.io/tree-sitter/4-code-navigation.html). Here’s what this package can understand:
 
 * A query that consists of a `@definition.THING` capture with a `@name` capture inside will properly be understood as a symbol with a tag corresponding to `THING` and a name corresponding to the `@name` capture’s text.
 * A query that consists of a `@reference.THING` capture with a `@name` capture inside will be ignored by default. If the proper setting is enabled, each of these references will become a symbol with a tag corresponding to `THING` and a name corresponding to the `@name` capture’s text.
