@@ -44,15 +44,28 @@
           process.resourcesPath + path.sep
         );
 
-      const FileSystemBlobStore = require('../src/file-system-blob-store');
-      blobStore = FileSystemBlobStore.load(
-        path.join(process.env.ATOM_HOME, 'blob-store')
-      );
-
+      // Set `PULSAR_NATIVE_COMPILE_CACHE=off` to skip the native compile
+      // cache; module compilation is still timed so the two modes can be
+      // compared. When disabled, the blob store is neither loaded nor saved,
+      // so its contents survive for the next run with the cache enabled.
       const NativeCompileCache = require('../src/native-compile-cache');
-      NativeCompileCache.setCacheStore(blobStore);
-      NativeCompileCache.setV8Version(process.versions.v8);
-      NativeCompileCache.install();
+      if (process.env.PULSAR_NATIVE_COMPILE_CACHE === 'off') {
+        NativeCompileCache.installTimingOnly();
+      } else {
+        const FileSystemBlobStore = require('../src/file-system-blob-store');
+        StartupTime.addMarker('window:blob-store-load:start');
+        const blobStoreLoadStart = performance.now();
+        blobStore = FileSystemBlobStore.load(
+          path.join(process.env.ATOM_HOME, 'blob-store')
+        );
+        NativeCompileCache.stats.blobStoreLoadMs =
+          performance.now() - blobStoreLoadStart;
+        StartupTime.addMarker('window:blob-store-load:end');
+
+        NativeCompileCache.setCacheStore(blobStore);
+        NativeCompileCache.setV8Version(process.versions.v8);
+        NativeCompileCache.install();
+      }
 
       if (getWindowLoadSettings().profileStartup) {
         profileStartup(Date.now() - startTime);
@@ -85,6 +98,9 @@
   }
 
   function setupWindow() {
+    // Measured from here rather than from `window:start` so that the figure
+    // isn't inflated by the DevTools wait under `--profile-startup`.
+    const setupWindowStart = Date.now();
     const CompileCache = require('../src/compile-cache');
     CompileCache.setAtomHomeDirectory(process.env.ATOM_HOME);
     CompileCache.install(process.resourcesPath, require);
@@ -120,6 +136,18 @@
 
     return initialize({ blobStore: blobStore }).then(function () {
       StartupTime.addMarker('window:initialize:end');
+      const NativeCompileCache = require('../src/native-compile-cache');
+      // Snapshot now; modules required lazily after startup keep adding to
+      // the live stats.
+      global.nativeCompileCacheStartupStats = {
+        ...NativeCompileCache.getStats(),
+        setupWindowMs: Date.now() - setupWindowStart
+      };
+      console.log(
+        `${NativeCompileCache.getSummary()}; setupWindow ${
+          global.nativeCompileCacheStartupStats.setupWindowMs
+        }ms`
+      );
       electron.ipcRenderer.send('window-command', 'window:loaded');
     });
   }
