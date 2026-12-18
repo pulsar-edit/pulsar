@@ -8,12 +8,10 @@ module.exports = {
     }
   },
   addMarker(label, dateTime) {
-    if (!startTime) {
-      return;
-    }
-
-    dateTime = dateTime || Date.now();
-    markers.push({ label, time: dateTime - startTime });
+    const t = dateTime ?? Date.now();
+    performance.mark(label, { startTime: t - performance.timeOrigin });
+    if (!startTime) return;
+    markers.push({ label, time: t - startTime });
   },
   importData(data) {
     startTime = data.startTime;

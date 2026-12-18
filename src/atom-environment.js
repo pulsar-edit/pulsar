@@ -1032,6 +1032,7 @@ class AtomEnvironment {
           'window:environment:start-editor-window:display-window'
         );
         await this.displayWindow();
+        performance.mark('window-shown');
       }
       this.commandInstaller.installAtomCommand(false, error => {
         if (error) console.warn(error.message);
