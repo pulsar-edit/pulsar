@@ -58,6 +58,54 @@ describe('Package Generator', () => {
     })
   })
 
+  describe('when the package is activated', () => {
+    const rollupCommands = new Map([
+      ['package-generator:generate-transpiled-javascript-package', 'javascript-transpiled'],
+      ['package-generator:generate-typescript-package', 'typescript']
+    ])
+
+    let mainModule = null
+
+    beforeEach(async () => {
+      jasmine.attachToDOM(getWorkspaceView())
+      const pack = await atom.packages.activatePackage('package-generator')
+      mainModule = pack.mainModule
+    })
+
+    afterEach(() => atom.packages.deactivatePackage('package-generator'))
+
+    it('does not create the view until a command is run', () => {
+      expect(mainModule.view).toBeFalsy()
+      atom.commands.dispatch(getWorkspaceView(), 'package-generator:generate-package')
+      expect(mainModule.view).toBeTruthy()
+    })
+
+    for (const [command, syntax] of rollupCommands) {
+      describe(`${command}`, () => {
+        it('has a description before it is first run', () => {
+          const descriptor = atom.commands
+            .findCommands({target: getWorkspaceView()})
+            .find(({name}) => name === command)
+          expect(descriptor.description).toBeTruthy()
+        })
+
+        it('passes the correct syntax option, ignoring the `packageSyntax` setting', () => {
+          atom.config.set('package-generator.packageSyntax', 'coffeescript')
+          atom.commands.dispatch(getWorkspaceView(), command)
+          expect(mainModule.view.getInitOptions('/foo')).toEqual(['--package', '/foo', '--syntax', syntax])
+        })
+
+        it('does not affect the syntax of packages generated afterward', () => {
+          atom.config.set('package-generator.packageSyntax', 'javascript')
+          atom.commands.dispatch(getWorkspaceView(), command)
+          mainModule.view.close()
+          atom.commands.dispatch(getWorkspaceView(), 'package-generator:generate-package')
+          expect(mainModule.view.getInitOptions('/foo')).toEqual(['--package', '/foo', '--syntax', 'javascript'])
+        })
+      })
+    }
+  })
+
   describe('when the modal panel is canceled', () => {
     it('detaches from the DOM and focuses the the previously focused element', () => {
       jasmine.attachToDOM(getWorkspaceView())

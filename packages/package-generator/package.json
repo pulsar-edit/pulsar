@@ -4,13 +4,6 @@
   "main": "./lib/main",
   "description": "Generates and opens a new sample package, language, or syntax theme.",
   "license": "MIT",
-  "activationCommands": {
-    "atom-workspace": [
-      "package-generator:generate-package",
-      "package-generator:generate-language-package",
-      "package-generator:generate-syntax-theme"
-    ]
-  },
   "dependencies": {
     "fs-plus": "^3.0.0",
     "temp": "^0.9.0",
