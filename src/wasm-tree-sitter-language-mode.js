@@ -251,6 +251,10 @@ class WASMTreeSitterLanguageMode {
     // move with edits.
     this.pendingInjectionsMarkerLayer = buffer.addMarkerLayer();
 
+    // Tracks ranges that were highlighted provisionally from a dirty tree and
+    // need to be highlighted again once the tree is clean.
+    this.pendingHighlightsMarkerLayer = buffer.addMarkerLayer();
+
     // How long a batch of injection work may run before it yields; see
     // `INJECTION_TASK_BUDGET_MS`. (Specs set it to `0` to force a yield at
     // every opportunity.)
@@ -360,6 +364,7 @@ class WASMTreeSitterLanguageMode {
     }
     this.injectionsMarkerLayer?.destroy();
     this.pendingInjectionsMarkerLayer?.destroy();
+    this.pendingHighlightsMarkerLayer?.destroy();
     this.rootLanguageLayer = null;
     this.subscriptions?.dispose();
     this.emitter.dispose();
@@ -2533,13 +2538,20 @@ class HighlightIterator {
     let [result, openScopes] = iterator.seek(start, end);
 
     if (rootLanguageLayer?.tree?.rootNode.hasChanges) {
+      let { languageMode } = this;
       // The tree is dirty. We should keep going — if we stop now, then the
       // user will see a flash of unhighlighted text over this whole range. But
       // we should also schedule a re-highlight at the end of the transaction,
       // once the tree will be clean again.
+      //
+      // More edits may happen before the transaction ends, so we need to
+      // express the range in a way that compensates for any such edits.
       let range = new Range(start, iterator._getEndPosition(end));
-      this.languageMode.atTransactionEnd().then(() => {
-        this.languageMode.emitRangeUpdate(range);
+      let marker = languageMode.pendingHighlightsMarkerLayer.markRange(range, { invalidate: 'never' });
+      languageMode.atTransactionEnd().then(() => {
+        if (languageMode.destroyed) { return; }
+        languageMode.emitRangeUpdate(marker.getRange());
+        marker.destroy();
       });
     }
 
