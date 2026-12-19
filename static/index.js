@@ -100,7 +100,8 @@
   function setupWindow() {
     // Measured from here rather than from `window:start` so that the figure
     // isn't inflated by the DevTools wait under `--profile-startup`.
-    const setupWindowStart = Date.now();
+    const setupWindowStart = performance.now();
+    const elapsed = () => Math.round(performance.now() - setupWindowStart);
     const CompileCache = require('../src/compile-cache');
     CompileCache.setAtomHomeDirectory(process.env.ATOM_HOME);
     CompileCache.install(process.resourcesPath, require);
@@ -134,6 +135,18 @@
 
     StartupTime.addMarker('window:initialize:start');
 
+    // Skipping the preload moves work past the point where the window is
+    // shown, so also report when the initial packages finish activating.
+    // (`global.atom` doesn't exist yet in spec windows.)
+    if (global.atom) {
+      global.atom.packages.onDidActivateInitialPackages(() => {
+        const { modules } = require('../src/native-compile-cache').getStats();
+        console.log(
+          `[Startup] packages activated ${elapsed()}ms; ${modules} modules`
+        );
+      });
+    }
+
     return initialize({ blobStore: blobStore }).then(function () {
       StartupTime.addMarker('window:initialize:end');
       const NativeCompileCache = require('../src/native-compile-cache');
@@ -141,12 +154,18 @@
       // the live stats.
       global.nativeCompileCacheStartupStats = {
         ...NativeCompileCache.getStats(),
-        setupWindowMs: Date.now() - setupWindowStart
+        setupWindowMs: elapsed()
       };
+      const [windowShown] = performance.getEntriesByName('window-shown');
+      const windowShownMs = windowShown
+        ? Math.round(windowShown.startTime - setupWindowStart)
+        : null;
+      const preload =
+        process.env.PULSAR_PRELOAD_PACKAGES === 'off' ? 'off' : 'on';
       console.log(
         `${NativeCompileCache.getSummary()}; setupWindow ${
           global.nativeCompileCacheStartupStats.setupWindowMs
-        }ms`
+        }ms; preload ${preload}; window shown ${windowShownMs}ms`
       );
       electron.ipcRenderer.send('window-command', 'window:loaded');
     });

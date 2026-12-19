@@ -20,7 +20,10 @@ global.atom = new AtomEnvironment({
 });
 
 TextEditor.setScheduler(global.atom.views);
-global.atom.preloadPackages();
+// Set `PULSAR_PRELOAD_PACKAGES=off` to skip preloading the bundled packages.
+if (process.env.PULSAR_PRELOAD_PACKAGES !== 'off') {
+  global.atom.preloadPackages();
+}
 
 // Like sands through the hourglass, so are the days of our lives.
 module.exports = function({ blobStore }) {
