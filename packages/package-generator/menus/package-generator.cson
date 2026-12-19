@@ -4,6 +4,9 @@
     'label': 'Package Generator'
     'submenu': [
       { 'label': 'Generate Package', 'command': 'package-generator:generate-package' }
+      { 'label': 'Generate Transpiled JavaScript Package', 'command': 'package-generator:generate-transpiled-javascript-package' }
+      { 'label': 'Generate TypeScript Package', 'command': 'package-generator:generate-typescript-package' }
+      { 'label': 'Generate Language Package', 'command': 'package-generator:generate-language-package' }
       { 'label': 'Generate Syntax Theme', 'command': 'package-generator:generate-syntax-theme' }
     ]
   ]
