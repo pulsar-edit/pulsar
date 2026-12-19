@@ -1032,6 +1032,7 @@ class AtomEnvironment {
           'window:environment:start-editor-window:display-window'
         );
         await this.displayWindow();
+        performance.mark('window-shown');
       }
       this.commandInstaller.installAtomCommand(false, error => {
         if (error) console.warn(error.message);
@@ -1236,7 +1237,8 @@ class AtomEnvironment {
   }
 
   saveBlobStoreSync() {
-    if (this.enablePersistence) {
+    // `blobStore` is null when the native compile cache is disabled.
+    if (this.enablePersistence && this.blobStore) {
       this.blobStore.save();
     }
   }
