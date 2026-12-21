@@ -3428,6 +3428,42 @@ describe('WASMTreeSitterLanguageMode', () => {
       );
       expect(boundaries.some(b => b.open.includes('variable'))).toBe(true);
     });
+
+    it('re-highlights the right rows when they move before the transaction ends', async () => {
+      buffer.setText('let a;\n'.repeat(20));
+      await languageMode.atTransactionEnd();
+      languageMode.useAsyncParsing = true;
+
+      // Hold onto the results of any parse until we're ready for them.
+      let releaseParse;
+      let parseReleased = new Promise(resolve => releaseParse = resolve);
+      let originalParseAsync = languageMode.parseAsync;
+      spyOn(languageMode, 'parseAsync').and.callFake(function (...args) {
+        let result = originalParseAsync.apply(this, args);
+        return parseReleased.then(() => result);
+      });
+
+      // Dirty the tree, then highlight rows 10 and 11 while it's still dirty.
+      buffer.insert([10, 5], 'b');
+      expect(languageMode.rootLanguageLayer.tree.rootNode.hasChanges).toBe(true);
+      languageMode.buildHighlightIterator().seek(
+        new Point(10, 0),
+        new Point(12, 0)
+      );
+
+      // Move those rows down before the transaction ends.
+      buffer.insert([0, 0], '\n'.repeat(5));
+
+      let ranges = [];
+      languageMode.onDidChangeHighlighting(range => ranges.push(range));
+
+      releaseParse();
+      await languageMode.atTransactionEnd();
+      await wait(0);
+
+      let movedRange = new Range([15, 0], [17, 0]);
+      expect(ranges.some(range => range.containsRange(movedRange))).toBe(true);
+    });
   });
 
   describe('.scopeDescriptorForPosition', () => {
