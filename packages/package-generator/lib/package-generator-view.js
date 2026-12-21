@@ -22,12 +22,6 @@ class PackageGeneratorView {
     this.message.classList.add('message')
     this.element.appendChild(this.message)
 
-    this.disposables.add(atom.commands.add('atom-workspace', {
-      'package-generator:generate-package': () => this.attach('package'),
-      'package-generator:generate-language-package': () => this.attach('language'),
-      'package-generator:generate-syntax-theme': () => this.attach('theme')
-    }))
-
     const blurHandler = () => this.close()
     this.miniEditor.element.addEventListener('blur', blurHandler)
     this.disposables.add(new Disposable(() => this.miniEditor.element.removeEventListener('blur', blurHandler)))
@@ -42,8 +36,15 @@ class PackageGeneratorView {
     this.disposables.dispose()
   }
 
-  attach (mode) {
+  // Shows the modal panel.
+  //
+  // * `mode` {String}; one of `package`, `language`, or `theme`.
+  // * `options` (optional) {Object}
+  //   * `syntax` (optional) {String} syntax to pass to `ppm init`. Defaults to
+  //     the value of the `package-generator.packageSyntax` setting.
+  attach (mode, {syntax} = {}) {
     this.mode = mode
+    this.syntax = syntax
     if (this.panel == null) this.panel = atom.workspace.addModalPanel({item: this, visible: false})
     this.previouslyFocusedElement = document.activeElement
     this.panel.show()
@@ -106,7 +107,8 @@ class PackageGeneratorView {
   getInitOptions (packagePath) {
     const options = [`--${this.mode}`, packagePath]
     if (this.mode !== 'theme') {
-      return [...options, '--syntax', atom.config.get('package-generator.packageSyntax')]
+      const syntax = this.syntax ?? atom.config.get('package-generator.packageSyntax')
+      return [...options, '--syntax', syntax]
     } else {
       return options
     }
