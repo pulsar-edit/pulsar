@@ -21,7 +21,7 @@
   "devDependencies": {
     "atom-mocha-test-runner": "^0.3.0",
     "event-kit": "^2.4.0",
-    "semver": "^5.4.1",
+    "semver": "^7.0.0",
     "sinon": "^3.2.1"
   },
   "backgroundTips": [
