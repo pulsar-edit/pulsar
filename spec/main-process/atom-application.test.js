@@ -1261,6 +1261,148 @@ describe('AtomApplication', function() {
       assert.notStrictEqual(windows[0].stateKey, windows[1].stateKey);
     });
 
+    it('persists only confirmed roots and restores them on the next launch', async function() {
+      const [w] = await scenario.launch(parseCommandLine(['a']));
+      const app = scenario.getApplication(0);
+
+      // A root was added to the existing window but the renderer has
+      // not adopted it yet (restore-state dialog showing). Saving now,
+      // for example on blur, must not record the speculative root.
+      w.projectRoots = [
+        scenario.convertRootPath('a'),
+        scenario.convertRootPath('b')
+      ];
+      w.confirmedProjectRoots = [scenario.convertRootPath('a')];
+      w.projectRootsConfirmed = false;
+
+      const statePromise = emitterEventPromise(
+        app,
+        'application:did-save-state'
+      );
+      w.browserWindow.emit('blur');
+      await statePromise;
+
+      const saved = app.storageFolder.store.lastCall.args[1];
+      assert.lengthOf(saved.windows, 1);
+      assert.deepEqual(saved.windows[0].projectRoots, [
+        scenario.convertRootPath('a')
+      ]);
+      assert.isDefined(saved.windows[0].stateKey);
+
+      // Roundtrip: restoring that saved state opens only the confirmed
+      // project, with the same state key.
+      const app2 = scenario.addApplication({ applicationJson: saved });
+      const restored = await app2.loadPreviousWindowOptions();
+      assert.lengthOf(restored, 1);
+      assert.deepEqual(restored[0].foldersToOpen, [
+        scenario.convertRootPath('a')
+      ]);
+      assert.strictEqual(restored[0].stateKey, saved.windows[0].stateKey);
+    });
+
+    it('restores every saved window, including empty, legacy and same-root ones', async function() {
+      // None of these entries can be proven to duplicate another:
+      // empty windows save with no roots and a null state key, legacy
+      // entries have projectRoots only, and several windows may share
+      // the same roots (with distinct keys, or with one window still
+      // keyless). All of them must come back, in order.
+      const keyOne = 'editor-' + 'b'.repeat(40);
+      const keyTwo = 'editor-' + 'c'.repeat(40);
+      const keyThree = 'editor-' + 'd'.repeat(40);
+      const rootA = scenario.convertRootPath('a');
+      const rootB = scenario.convertRootPath('b');
+      const app = scenario.addApplication({
+        applicationJson: {
+          version: '1',
+          windows: [
+            { projectRoots: [], stateKey: null },
+            { projectRoots: [], stateKey: null },
+            { projectRoots: [rootA] },
+            { projectRoots: [rootA] },
+            { projectRoots: [rootA], stateKey: keyOne },
+            { projectRoots: [rootA], stateKey: keyTwo },
+            { projectRoots: [rootB], stateKey: null },
+            { projectRoots: [rootB], stateKey: keyThree }
+          ]
+        }
+      });
+
+      const restored = await app.loadPreviousWindowOptions();
+      assert.deepEqual(
+        restored.map(each => [each.foldersToOpen, each.stateKey]),
+        [
+          [[], null],
+          [[], null],
+          [[rootA], undefined],
+          [[rootA], undefined],
+          [[rootA], keyOne],
+          [[rootA], keyTwo],
+          [[rootB], null],
+          [[rootB], keyThree]
+        ]
+      );
+    });
+
+    it('saves and restores multiple empty and same-root windows', async function() {
+      const rootA = scenario.convertRootPath('a');
+      const app = scenario.addApplication({
+        applicationJson: {
+          version: '1',
+          windows: [
+            { projectRoots: [], stateKey: null },
+            { projectRoots: [], stateKey: null },
+            { projectRoots: [rootA] },
+            { projectRoots: [rootA] }
+          ]
+        }
+      });
+      app.config.set('core.restorePreviousWindowsOnStart', 'always');
+      const windows = await scenario.launch({ app });
+      assert.lengthOf(windows, 4);
+
+      const statePromise = emitterEventPromise(
+        app,
+        'application:did-save-state'
+      );
+      windows[0].browserWindow.emit('blur');
+      await statePromise;
+
+      const saved = app.storageFolder.store.lastCall.args[1];
+      assert.lengthOf(saved.windows, 4);
+      const savedEmpty = saved.windows.filter(
+        each => each.projectRoots.length === 0
+      );
+      const savedRooted = saved.windows.filter(
+        each => each.projectRoots.length === 1
+      );
+      assert.lengthOf(savedEmpty, 2);
+      assert.isTrue(savedEmpty.every(each => each.stateKey === null));
+      assert.lengthOf(savedRooted, 2);
+      assert.isTrue(
+        savedRooted.every(
+          each =>
+            each.projectRoots[0] === rootA &&
+            typeof each.stateKey === 'string'
+        )
+      );
+      assert.notStrictEqual(
+        savedRooted[0].stateKey,
+        savedRooted[1].stateKey
+      );
+
+      // And the saved state restores all four windows again.
+      const app2 = scenario.addApplication({ applicationJson: saved });
+      const restored = await app2.loadPreviousWindowOptions();
+      assert.lengthOf(restored, 4);
+      assert.lengthOf(
+        restored.filter(each => each.foldersToOpen.length === 0),
+        2
+      );
+      assert.lengthOf(
+        restored.filter(each => each.foldersToOpen[0] === rootA),
+        2
+      );
+    });
   });
 
   describe('when closing the last window', function() {
