@@ -352,9 +352,40 @@ describe('AtomWindow', function() {
       ]);
       assert.deepEqual(w.projectRoots, ['directory0', 'directory1']);
       assert.isFalse(w.projectRootsConfirmed);
+      // The last confirmed roots are kept for persistence and for
+      // falling back if the renderer declines the new root.
+      assert.deepEqual(w.confirmedProjectRoots, ['directory0']);
       await promise;
 
       w.setProjectRoots(['directory0', 'directory1']);
+      assert.isTrue(w.projectRootsConfirmed);
+      assert.deepEqual(w.confirmedProjectRoots, [
+        'directory0',
+        'directory1'
+      ]);
+    });
+
+    it('discards unconfirmed roots and keeps the old window roots', async function() {
+      const w = new AtomWindow(app, service, {
+        browserWindowConstructor: StubBrowserWindow,
+        locationsToOpen: [
+          { pathToOpen: 'directory0', exists: true, isDirectory: true }
+        ]
+      });
+
+      const promise = w.openLocations([
+        { pathToOpen: 'directory1', isDirectory: true }
+      ]);
+      assert.deepEqual(w.projectRoots, ['directory0', 'directory1']);
+      assert.isFalse(w.projectRootsConfirmed);
+      await promise;
+
+      // The saved state was recovered in a new window (or the dialog was
+      // cancelled), so this window keeps its own roots.
+      w.discardUnconfirmedProjectRoots();
+      assert.deepEqual(w.projectRoots, ['directory0']);
+      assert.deepEqual(w.confirmedProjectRoots, ['directory0']);
+      assert.deepEqual(w.loadSettings.initialProjectRoots, ['directory0']);
       assert.isTrue(w.projectRootsConfirmed);
     });
 
