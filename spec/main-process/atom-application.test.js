@@ -1261,6 +1261,70 @@ describe('AtomApplication', function() {
       assert.notStrictEqual(windows[0].stateKey, windows[1].stateKey);
     });
 
+    it('persists only confirmed roots and restores them on the next launch', async function() {
+      const [w] = await scenario.launch(parseCommandLine(['a']));
+      const app = scenario.getApplication(0);
+
+      // A root was added to the existing window but the renderer has
+      // not adopted it yet (restore-state dialog showing). Saving now,
+      // for example on blur, must not record the speculative root.
+      w.projectRoots = [
+        scenario.convertRootPath('a'),
+        scenario.convertRootPath('b')
+      ];
+      w.confirmedProjectRoots = [scenario.convertRootPath('a')];
+      w.projectRootsConfirmed = false;
+
+      const statePromise = emitterEventPromise(
+        app,
+        'application:did-save-state'
+      );
+      w.browserWindow.emit('blur');
+      await statePromise;
+
+      const saved = app.storageFolder.store.lastCall.args[1];
+      assert.lengthOf(saved.windows, 1);
+      assert.deepEqual(saved.windows[0].projectRoots, [
+        scenario.convertRootPath('a')
+      ]);
+      assert.isDefined(saved.windows[0].stateKey);
+
+      // Roundtrip: restoring that saved state opens only the confirmed
+      // project, with the same state key.
+      const app2 = scenario.addApplication({ applicationJson: saved });
+      const restored = await app2.loadPreviousWindowOptions();
+      assert.lengthOf(restored, 1);
+      assert.deepEqual(restored[0].foldersToOpen, [
+        scenario.convertRootPath('a')
+      ]);
+      assert.strictEqual(restored[0].stateKey, saved.windows[0].stateKey);
+    });
+
+    it('does not restore a duplicate project saved without a state key', async function() {
+      const savedKey = 'editor-' + 'b'.repeat(40);
+      const app = scenario.addApplication({
+        applicationJson: {
+          version: '1',
+          windows: [
+            { projectRoots: [scenario.convertRootPath('a')], stateKey: null },
+            {
+              projectRoots: [scenario.convertRootPath('a')],
+              stateKey: savedKey
+            },
+            { projectRoots: [], stateKey: null }
+          ]
+        }
+      });
+
+      const restored = await app.loadPreviousWindowOptions();
+      assert.lengthOf(restored, 2);
+      assert.deepEqual(restored[0].foldersToOpen, [
+        scenario.convertRootPath('a')
+      ]);
+      assert.strictEqual(restored[0].stateKey, savedKey);
+      assert.deepEqual(restored[1].foldersToOpen, []);
+    });
+
   });
 
   describe('when closing the last window', function() {
