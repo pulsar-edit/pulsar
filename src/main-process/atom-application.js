@@ -8,6 +8,10 @@ const {
   releaseStateKey,
   reserveStateKey
 } = require('./state-keys');
+const {
+  persistedProjectRoots,
+  dedupeSavedWindows
+} = require('./window-options');
 const StorageFolder = require('../storage-folder');
 const Config = require('../config');
 const ConfigFile = require('../config-file');
@@ -1676,17 +1680,25 @@ module.exports = class AtomApplication extends EventEmitter {
       version: APPLICATION_STATE_VERSION,
       windows: windows
         .filter(window => !window.isSpec)
-        .map(window => ({
-          projectRoots: window.projectRoots,
-          // Only assign a state key from roots the renderer has confirmed.
-          // Roots added to an existing window are recorded here before the
-          // renderer adopts them; assigning the project's key to a window
-          // that is still showing the restore-state dialog would let its
-          // empty state overwrite the saved session and block adoption.
-          stateKey: window.projectRootsConfirmed
-            ? getStateKey(window, window.projectRoots)
-            : getAssignedStateKey(window)
-        }))
+        .map(window => {
+          // Persist only the last roots the renderer has confirmed.
+          // Roots added to an existing window are tracked here before
+          // the renderer adopts them; recording those speculative roots
+          // (for example on blur while the restore-state dialog is
+          // showing) would make the next launch restore this window
+          // with a project it never adopted, alongside the window that
+          // recovered it. Likewise, only assign a state key from
+          // confirmed roots, so the project's key is not claimed by a
+          // window that is still deciding.
+          const projectRoots = persistedProjectRoots(window);
+          return {
+            projectRoots,
+            stateKey:
+              window.projectRootsConfirmed === false
+                ? getAssignedStateKey(window)
+                : getStateKey(window, projectRoots)
+          };
+        })
     };
     state.windows.reverse();
 
@@ -1705,7 +1717,10 @@ module.exports = class AtomApplication extends EventEmitter {
     if (state.version === APPLICATION_STATE_VERSION) {
       // Pulsar >=1.36.1
       // Schema: {version: '1', windows: [{projectRoots: ['<root-dir>', ...]}, ...]}
-      return state.windows.map(each => ({
+      // Drop duplicate entries for the same roots where one has no state
+      // key: older saves could record a project both for the window that
+      // recovered it and for the window that declined it.
+      return dedupeSavedWindows(state.windows).map(each => ({
         foldersToOpen: each.projectRoots,
         stateKey: each.stateKey,
         devMode: this.devMode,
