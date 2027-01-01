@@ -196,6 +196,13 @@ module.exports = class ApplicationDelegate {
     return ipcHelpers.call('window-method', 'setProjectRoots', paths);
   }
 
+  discardUnconfirmedProjectRoots() {
+    return ipcHelpers.call(
+      'window-method',
+      'discardUnconfirmedProjectRoots'
+    );
+  }
+
   setAutoHideWindowMenuBar(autoHide) {
     return ipcHelpers.call('window-method', 'setAutoHideMenuBar', autoHide);
   }
