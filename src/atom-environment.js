@@ -1542,6 +1542,10 @@ class AtomEnvironment {
         },
         response => {
           if (response === 0) {
+            // This window is not adopting the folders, so tell the main
+            // process to drop the speculative roots it recorded for
+            // this window and keep its last confirmed roots instead.
+            this.applicationDelegate.discardUnconfirmedProjectRoots();
             this.open({
               pathsToOpen: projectPaths.concat(filesToOpen),
               newWindow: true,
@@ -1554,6 +1558,11 @@ class AtomEnvironment {
             resolveDiscardStatePromise(
               Promise.all(filesToOpen.map(file => this.workspace.open(file)))
             );
+          } else {
+            // Dialog cancelled/dismissed: same reconciliation as the
+            // recover-in-new-window path, this window keeps its roots.
+            this.applicationDelegate.discardUnconfirmedProjectRoots();
+            resolveDiscardStatePromise(Promise.resolve(null));
           }
         }
       );
