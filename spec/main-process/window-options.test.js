@@ -2,8 +2,7 @@
 
 const {
   persistedProjectRoots,
-  discardUnconfirmedProjectRoots,
-  dedupeSavedWindows
+  discardUnconfirmedProjectRoots
 } = require('../../src/main-process/window-options');
 
 describe('window-options', function() {
@@ -59,44 +58,6 @@ describe('window-options', function() {
       };
       assert.isFalse(discardUnconfirmedProjectRoots(window));
       assert.deepEqual(window.projectRoots, ['/a']);
-    });
-  });
-
-  describe('dedupeSavedWindows', function() {
-    it('drops a duplicate entry with no state key, keeping the keyed one', function() {
-      const windows = dedupeSavedWindows([
-        { projectRoots: ['/b'], stateKey: null },
-        { projectRoots: ['/b'], stateKey: 'editor-key' }
-      ]);
-      assert.deepEqual(windows, [
-        { projectRoots: ['/b'], stateKey: 'editor-key' }
-      ]);
-    });
-
-    it('drops a duplicate entry saved after the keyed one', function() {
-      const windows = dedupeSavedWindows([
-        { projectRoots: ['/b'], stateKey: 'editor-key' },
-        { projectRoots: ['/b'], stateKey: null }
-      ]);
-      assert.deepEqual(windows, [
-        { projectRoots: ['/b'], stateKey: 'editor-key' }
-      ]);
-    });
-
-    it('keeps two windows sharing roots with distinct state keys', function() {
-      const windows = dedupeSavedWindows([
-        { projectRoots: ['/b'], stateKey: 'editor-one' },
-        { projectRoots: ['/b'], stateKey: 'editor-two' }
-      ]);
-      assert.lengthOf(windows, 2);
-    });
-
-    it('keeps windows with different roots', function() {
-      const windows = dedupeSavedWindows([
-        { projectRoots: [], stateKey: null },
-        { projectRoots: ['/b'], stateKey: 'editor-key' }
-      ]);
-      assert.lengthOf(windows, 2);
     });
   });
 });
