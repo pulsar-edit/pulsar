@@ -1,6 +1,12 @@
 /* globals assert */
 
-const { getStateKey, reserveStateKey, releaseStateKey, resetStateKeys } = require('../../src/main-process/state-keys');
+const {
+  getStateKey,
+  getAssignedStateKey,
+  reserveStateKey,
+  releaseStateKey,
+  resetStateKeys
+} = require('../../src/main-process/state-keys');
 
 // Create a minimal stand-in for an AtomWindow. State keys only care about
 // object identity, so a plain object is sufficient.
@@ -158,6 +164,38 @@ describe('state-keys', function() {
         // win2 would get a UUID. It should get the hash.
         assert.match(hashKey, /^editor-[0-9a-f]{40}$/);
       });
+    });
+  });
+
+  describe('getAssignedStateKey', function() {
+    it('returns null for a window with no assigned key', function() {
+      const win = makeWindow();
+      assert.strictEqual(getAssignedStateKey(win), null);
+    });
+
+    it('does not claim the ideal key for the window', function() {
+      const win = makeWindow();
+      assert.strictEqual(getAssignedStateKey(win), null);
+
+      // Another window can still be offered the ideal key for adoption, and
+      // can claim it for itself.
+      const otherWin = makeWindow();
+      const idealKey = getStateKey(otherWin, ['/path/a'], { pathsOnly: true });
+      assert.match(idealKey, /^editor-[0-9a-f]{40}$/);
+      assert.strictEqual(getStateKey(otherWin, ['/path/a']), idealKey);
+    });
+
+    it('returns the key assigned by getStateKey', function() {
+      const win = makeWindow();
+      const key = getStateKey(win, ['/path/a']);
+      assert.strictEqual(getAssignedStateKey(win), key);
+    });
+
+    it('returns a reserved key', function() {
+      const savedKey = 'editor-' + 'd'.repeat(40);
+      const win = makeWindow();
+      reserveStateKey(win, savedKey);
+      assert.strictEqual(getAssignedStateKey(win), savedKey);
     });
   });
 

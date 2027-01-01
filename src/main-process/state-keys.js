@@ -77,6 +77,15 @@ function getStateKey(win, projectPaths, { pathsOnly = false } = {}) {
   return actualKey;
 }
 
+// Return the state key already assigned to a window, or `null` if it has
+// none. Unlike `getStateKey`, this never assigns a key: a caller that only
+// wants to record the current assignment must not claim the ideal key for
+// project roots the window's renderer has not adopted yet (see
+// `saveCurrentWindowOptions` in `atom-application.js`).
+function getAssignedStateKey(win) {
+  return STATE_KEYS_BY_WINDOW.get(win) || null;
+}
+
 // Reserve a given state key if it's free to reserve. Otherwise will generate a
 // new random state key and reserve that instead.
 //
@@ -108,4 +117,10 @@ function resetStateKeys() {
   STATE_KEYS_BY_WINDOW = new WeakMap();
 }
 
-module.exports = { getStateKey, releaseStateKey, reserveStateKey, resetStateKeys };
+module.exports = {
+  getStateKey,
+  getAssignedStateKey,
+  releaseStateKey,
+  reserveStateKey,
+  resetStateKeys
+};

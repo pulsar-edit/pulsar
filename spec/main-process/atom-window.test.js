@@ -326,6 +326,38 @@ describe('AtomWindow', function() {
       ]);
     });
 
+    it('treats initial roots as confirmed and roots added later as unconfirmed until the renderer reports them', async function() {
+      const w = new AtomWindow(app, service, {
+        browserWindowConstructor: StubBrowserWindow,
+        locationsToOpen: [
+          { pathToOpen: 'directory0', exists: true, isDirectory: true }
+        ]
+      });
+      assert.isTrue(w.projectRootsConfirmed);
+
+      // Opening a file, or a root the window already has, does not make the
+      // roots unconfirmed.
+      let promise = w.openLocations([
+        { pathToOpen: 'file.txt', isFile: true },
+        { pathToOpen: 'directory0', isDirectory: true }
+      ]);
+      assert.isTrue(w.projectRootsConfirmed);
+      w.resolveLoadedPromise();
+      await promise;
+
+      // A new root is tracked straight away, but stays unconfirmed while
+      // the renderer decides whether to adopt it.
+      promise = w.openLocations([
+        { pathToOpen: 'directory1', isDirectory: true }
+      ]);
+      assert.deepEqual(w.projectRoots, ['directory0', 'directory1']);
+      assert.isFalse(w.projectRootsConfirmed);
+      await promise;
+
+      w.setProjectRoots(['directory0', 'directory1']);
+      assert.isTrue(w.projectRootsConfirmed);
+    });
+
     it('never reports that it owns the empty path', function() {
       const locationsToOpen = [
         { pathToOpen: 'directory0', exists: true, isDirectory: true },

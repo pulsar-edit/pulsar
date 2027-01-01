@@ -2,7 +2,12 @@ const AtomWindow = require('./atom-window');
 const ApplicationMenu = require('./application-menu');
 const AtomProtocolHandler = require('./atom-protocol-handler');
 const { onDidChangeScrollbarStyle, getScrollbarStyle } = require('./scrollbar-style');
-const { getStateKey, releaseStateKey, reserveStateKey } = require('./state-keys');
+const {
+  getStateKey,
+  getAssignedStateKey,
+  releaseStateKey,
+  reserveStateKey
+} = require('./state-keys');
 const StorageFolder = require('../storage-folder');
 const Config = require('../config');
 const ConfigFile = require('../config-file');
@@ -1673,7 +1678,14 @@ module.exports = class AtomApplication extends EventEmitter {
         .filter(window => !window.isSpec)
         .map(window => ({
           projectRoots: window.projectRoots,
-          stateKey: getStateKey(window, window.projectRoots)
+          // Only assign a state key from roots the renderer has confirmed.
+          // Roots added to an existing window are recorded here before the
+          // renderer adopts them; assigning the project's key to a window
+          // that is still showing the restore-state dialog would let its
+          // empty state overwrite the saved session and block adoption.
+          stateKey: window.projectRootsConfirmed
+            ? getStateKey(window, window.projectRoots)
+            : getAssignedStateKey(window)
         }))
     };
     state.windows.reverse();

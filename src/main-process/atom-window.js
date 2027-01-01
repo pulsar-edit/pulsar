@@ -122,6 +122,11 @@ module.exports = class AtomWindow extends EventEmitter {
       this.loadSettings.clearWindowState = false;
 
     this.addLocationsToOpen(locationsToOpen);
+    // The initial roots belong to this window: its renderer adopts them on
+    // startup, so they may be used to assign a state key. Roots added to an
+    // existing window later are only confirmed once the renderer reports
+    // them back through `setProjectRoots`.
+    this.projectRootsConfirmed = true;
 
     this.loadSettings.hasOpenFiles = locationsToOpen.some(
       location => location.pathToOpen && !location.isDirectory
@@ -344,14 +349,23 @@ module.exports = class AtomWindow extends EventEmitter {
 
   addLocationsToOpen(locationsToOpen) {
     const roots = new Set(this.projectRoots || []);
+    let addedRoot = false;
     for (const { pathToOpen, isDirectory } of locationsToOpen) {
-      if (isDirectory) {
+      if (isDirectory && !roots.has(pathToOpen)) {
         roots.add(pathToOpen);
+        addedRoot = true;
       }
     }
 
     this.projectRoots = Array.from(roots);
     this.projectRoots.sort();
+    if (addedRoot) {
+      // The renderer has not adopted these roots yet. It may still decline
+      // them (for example by choosing to recover the saved project state in
+      // a new window), so they must not be used to assign this window the
+      // project's state key until `setProjectRoots` confirms them.
+      this.projectRootsConfirmed = false;
+    }
   }
 
   replaceEnvironment(env) {
@@ -543,6 +557,7 @@ module.exports = class AtomWindow extends EventEmitter {
   }
 
   setProjectRoots(projectRootPaths) {
+    this.projectRootsConfirmed = true;
     this.projectRoots = projectRootPaths;
     this.projectRoots.sort();
     this.loadSettings.initialProjectRoots = this.projectRoots;
