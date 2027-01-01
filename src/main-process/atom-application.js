@@ -8,10 +8,7 @@ const {
   releaseStateKey,
   reserveStateKey
 } = require('./state-keys');
-const {
-  persistedProjectRoots,
-  dedupeSavedWindows
-} = require('./window-options');
+const { persistedProjectRoots } = require('./window-options');
 const StorageFolder = require('../storage-folder');
 const Config = require('../config');
 const ConfigFile = require('../config-file');
@@ -1717,10 +1714,14 @@ module.exports = class AtomApplication extends EventEmitter {
     if (state.version === APPLICATION_STATE_VERSION) {
       // Pulsar >=1.36.1
       // Schema: {version: '1', windows: [{projectRoots: ['<root-dir>', ...]}, ...]}
-      // Drop duplicate entries for the same roots where one has no state
-      // key: older saves could record a project both for the window that
-      // recovered it and for the window that declined it.
-      return dedupeSavedWindows(state.windows).map(each => ({
+      // Restore every saved entry as-is. A saved entry carries no
+      // identity that could prove it duplicates another: several empty
+      // windows legitimately save with no roots and a null state key,
+      // legacy entries have projectRoots only, and multiple windows may
+      // share the same roots. Guessing here would silently collapse
+      // real windows, so duplicates are prevented at save time instead
+      // (only renderer-confirmed roots are persisted, above).
+      return (state.windows || []).map(each => ({
         foldersToOpen: each.projectRoots,
         stateKey: each.stateKey,
         devMode: this.devMode,
